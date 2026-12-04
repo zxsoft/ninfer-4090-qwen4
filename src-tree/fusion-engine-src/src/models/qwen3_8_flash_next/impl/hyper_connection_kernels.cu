@@ -356,8 +356,10 @@ mix_up_and_reduce_kernel(const __nv_bfloat16* __restrict__ normalized,
             sum = fmaf(__bfloat162float(w_bf[i]), __bfloat162float(x_bf[i]), sum);
         }
     }
-    // Step 1: 32 lanes x 2 elements = 64 elements (columns 256..319)
-    {
+    // Step 1: 32 lanes x 2 elements = 64 elements (columns 256..319). Flash-Next's low rank is 320
+    // so this tail always existed; Qwen4's is 256, and reading columns 256..319 would run past the
+    // weight row (and past the whole buffer for the last row), pulling in uninitialised memory.
+    if (kLowRank > 256) {
         const int col_base = 256 + lane_id * 2;
         const auto w_raw   = *reinterpret_cast<const std::uint32_t*>(w_row + col_base);
         const auto* w_bf   = reinterpret_cast<const __nv_bfloat16*>(&w_raw);
@@ -836,6 +838,9 @@ void flash_next_hyper_mix_route_launch(const Tensor& hidden, const HyperMixerWei
                                        FlashNextHyperWorkspace& scratch, Tensor& block_input,
                                        cudaStream_t stream, FlashNextHyperDecodeRoute route) {
     const int tokens = static_cast<int>(hidden.ne[1]);
+    std::fprintf(stderr, "[mix-entry] tokens=%d route=%d norm_ne=%d\n", tokens,
+                 static_cast<int>(route), weights.norm.ne[0]);
+    debug_report("input", hidden.data, static_cast<std::size_t>(kConcat) * tokens);
 
     if (tokens <= 8) {
         // Decode route (T <= 8): 320 rows, no injection gates on the mixer form.
@@ -846,6 +851,7 @@ void flash_next_hyper_mix_route_launch(const Tensor& hidden, const HyperMixerWei
             static_cast<__nv_bfloat16*>(scratch.normalized.data),
             static_cast<__nv_bfloat16*>(scratch.low_rank.data), nullptr, tokens, kLowRank,
             stream);
+        debug_report("low_rank", scratch.low_rank.data, static_cast<std::size_t>(kLowRank) * tokens);
 
         mix_up_and_reduce_kernel<<<dim3(kHidden, tokens), 128, 0, stream>>>(
             static_cast<const __nv_bfloat16*>(scratch.normalized.data),
