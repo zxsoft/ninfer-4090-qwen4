@@ -1,6 +1,7 @@
 ﻿#include "models/qwen3_8_flash_next/impl/runtime_state.h"
 
 #include <algorithm>
+#include "models/qwen3_8_flash_next/impl/geometry.h"
 #include <cstring>
 #include <stdexcept>
 #include <utility>
@@ -133,10 +134,10 @@ void FlashNextRuntimeAllocation::materialize_views() {
     // 4. Recurrent states
     // 36 GDN conv: [10240, 3, state_slots] BF16
     const std::size_t gdn_conv_bytes =
-        align_up_256(10'240ULL * 3ULL * plan_.state_slots * sizeof(std::uint16_t));
+        align_up_256(static_cast<std::size_t>(geometry::kGdnInQkv) * 3ULL * plan_.state_slots * sizeof(std::uint16_t));
     for (std::size_t i = 0; i < kGdnLayers; ++i) {
         state_view_.gdn_convolution_states[i] =
-            Tensor(cur, DType::BF16, {10'240, 3, static_cast<std::int32_t>(plan_.state_slots)});
+            Tensor(cur, DType::BF16, {geometry::kGdnInQkv, 3, static_cast<std::int32_t>(plan_.state_slots)});
         cur += gdn_conv_bytes;
     }
 
@@ -149,15 +150,16 @@ void FlashNextRuntimeAllocation::materialize_views() {
         align_up_256(128ULL * 128ULL * 48ULL * plan_.state_slots * ssm_elem_size);
     for (std::size_t i = 0; i < kGdnLayers; ++i) {
         state_view_.gdn_ssm_states[i] =
-            Tensor(cur, ssm_dtype, {128, 128, 48, static_cast<std::int32_t>(plan_.state_slots)});
+            Tensor(cur, ssm_dtype, {geometry::kGdnHeadDim, geometry::kGdnHeadDim, geometry::kGdnValueHeads,
+                                static_cast<std::int32_t>(plan_.state_slots)});
         cur += gdn_ssm_bytes;
     }
 
     // 1 PLE conv: [10240, 9, state_slots] BF16
     const std::size_t ple_conv_bytes =
-        align_up_256(10'240ULL * 9ULL * plan_.state_slots * sizeof(std::uint16_t));
+        align_up_256(static_cast<std::size_t>(geometry::kConcat) * 9ULL * plan_.state_slots * sizeof(std::uint16_t));
     state_view_.ple_convolution_states =
-        Tensor(cur, DType::BF16, {10'240, 9, static_cast<std::int32_t>(plan_.state_slots)});
+        Tensor(cur, DType::BF16, {geometry::kConcat, 9, static_cast<std::int32_t>(plan_.state_slots)});
     cur += ple_conv_bytes;
 
     // 12 QSA raw keys: [128, 4, state_slots] BF16
@@ -180,8 +182,8 @@ void FlashNextRuntimeAllocation::materialize_views() {
 
     if (plan_.config.speculative_draft_tokens > 0) {
         state_view_.mtp_backbone_hidden =
-            Tensor(cur, DType::BF16, {10'240, static_cast<std::int32_t>(plan_.state_slots)});
-        cur += align_up_256(10'240ULL * plan_.state_slots * sizeof(std::uint16_t));
+            Tensor(cur, DType::BF16, {geometry::kConcat, static_cast<std::int32_t>(plan_.state_slots)});
+        cur += align_up_256(static_cast<std::size_t>(geometry::kConcat) * plan_.state_slots * sizeof(std::uint16_t));
         state_view_.mtp_backbone_positions =
             Tensor(cur, DType::I32, {3, static_cast<std::int32_t>(plan_.state_slots)});
         cur += align_up_256(3ULL * plan_.state_slots * sizeof(std::int32_t));
@@ -240,8 +242,8 @@ void FlashNextRuntimeAllocation::materialize_views() {
     cur += align_up_256(2'560ULL * round_batch_tokens * sizeof(std::uint16_t));
 
     round_tensors_.hyper_hidden =
-        Tensor(cur, DType::BF16, {10'240, static_cast<std::int32_t>(round_batch_tokens)});
-    cur += align_up_256(10'240ULL * round_batch_tokens * sizeof(std::uint16_t));
+        Tensor(cur, DType::BF16, {geometry::kConcat, static_cast<std::int32_t>(round_batch_tokens)});
+    cur += align_up_256(static_cast<std::size_t>(geometry::kConcat) * round_batch_tokens * sizeof(std::uint16_t));
 
     round_tensors_.logits =
         Tensor(cur, DType::BF16, {248'320, static_cast<std::int32_t>(round_batch_tokens)});
@@ -252,8 +254,8 @@ void FlashNextRuntimeAllocation::materialize_views() {
                               ? plan_.config.draft_head_rows : 248'320U;
         round_tensors_.mtp_embedding = Tensor(cur, DType::BF16, {2'560, 1});
         cur += align_up_256(2'560ULL * sizeof(std::uint16_t));
-        round_tensors_.mtp_carried_hidden = Tensor(cur, DType::BF16, {10'240, 1});
-        cur += align_up_256(10'240ULL * sizeof(std::uint16_t));
+        round_tensors_.mtp_carried_hidden = Tensor(cur, DType::BF16, {geometry::kConcat, 1});
+        cur += align_up_256(static_cast<std::size_t>(geometry::kConcat) * sizeof(std::uint16_t));
         round_tensors_.mtp_logits = Tensor(cur, DType::BF16, {static_cast<std::int32_t>(rows), 1});
         cur += align_up_256(rows * sizeof(std::uint16_t));
         round_tensors_.mtp_token = Tensor(cur, DType::I32, {1});
@@ -264,6 +266,8 @@ void FlashNextRuntimeAllocation::materialize_views() {
 
     const auto used_bytes = static_cast<std::size_t>(cur - static_cast<std::byte*>(storage_->p));
     if (used_bytes > storage_->bytes) {
+        std::fprintf(stderr, "[layout] used=%zu allocated=%zu over=%zu\n", used_bytes,
+                     storage_->bytes, used_bytes - storage_->bytes);
         throw std::overflow_error("Flash-Next runtime layout exceeded allocated device buffer");
     }
 }
@@ -353,8 +357,8 @@ void FlashNextRuntimeAllocation::zero_slot(std::uint32_t slot_index, cudaStream_
     // Zero out recurrent state slices for this slot
     for (std::size_t i = 0; i < kGdnLayers; ++i) {
         auto* conv_p = static_cast<std::byte*>(state_view_.gdn_convolution_states[i].data) +
-                       slot_index * 10'240ULL * 3ULL * sizeof(std::uint16_t);
-        CUDA_CHECK(cudaMemsetAsync(conv_p, 0, 10'240ULL * 3ULL * sizeof(std::uint16_t), stream));
+                       slot_index * static_cast<std::size_t>(geometry::kGdnInQkv) * 3ULL * sizeof(std::uint16_t);
+        CUDA_CHECK(cudaMemsetAsync(conv_p, 0, static_cast<std::size_t>(geometry::kGdnInQkv) * 3ULL * sizeof(std::uint16_t), stream));
 
         const std::size_t ssm_elem_size = dtype_size(state_view_.gdn_ssm_states[i].dtype);
         const std::size_t ssm_slot_bytes = 128ULL * 128ULL * 48ULL * ssm_elem_size;
@@ -364,12 +368,12 @@ void FlashNextRuntimeAllocation::zero_slot(std::uint32_t slot_index, cudaStream_
     }
 
     auto* ple_p = static_cast<std::byte*>(state_view_.ple_convolution_states.data) +
-                  slot_index * 10'240ULL * 9ULL * sizeof(std::uint16_t);
-    CUDA_CHECK(cudaMemsetAsync(ple_p, 0, 10'240ULL * 9ULL * sizeof(std::uint16_t), stream));
+                  slot_index * static_cast<std::size_t>(geometry::kConcat) * 9ULL * sizeof(std::uint16_t);
+    CUDA_CHECK(cudaMemsetAsync(ple_p, 0, static_cast<std::size_t>(geometry::kConcat) * 9ULL * sizeof(std::uint16_t), stream));
 
     if (state_view_.mtp_backbone_hidden.data != nullptr) {
         Tensor hidden = state_view_.mtp_backbone_hidden.slice(1, slot_index, 1);
-        CUDA_CHECK(cudaMemsetAsync(hidden.data, 0, 10'240ULL * sizeof(std::uint16_t), stream));
+        CUDA_CHECK(cudaMemsetAsync(hidden.data, 0, static_cast<std::size_t>(geometry::kConcat) * sizeof(std::uint16_t), stream));
         Tensor positions = state_view_.mtp_backbone_positions.slice(1, slot_index, 1);
         CUDA_CHECK(cudaMemsetAsync(positions.data, 0, 3 * sizeof(std::int32_t), stream));
     }
@@ -410,7 +414,7 @@ void FlashNextRuntimeAllocation::copy_state_slot(std::uint32_t src_slot, std::ui
         Tensor source = state_view_.mtp_backbone_hidden.slice(1, src_slot, 1);
         Tensor destination = state_view_.mtp_backbone_hidden.slice(1, dst_slot, 1);
         CUDA_CHECK(cudaMemcpyAsync(destination.data, source.data,
-                                   10'240ULL * sizeof(std::uint16_t), cudaMemcpyDeviceToDevice,
+                                   static_cast<std::size_t>(geometry::kConcat) * sizeof(std::uint16_t), cudaMemcpyDeviceToDevice,
                                    stream));
         Tensor source_positions = state_view_.mtp_backbone_positions.slice(1, src_slot, 1);
         Tensor destination_positions = state_view_.mtp_backbone_positions.slice(1, dst_slot, 1);
@@ -421,10 +425,10 @@ void FlashNextRuntimeAllocation::copy_state_slot(std::uint32_t src_slot, std::ui
     // 1. GDN Conv & SSM states
     for (std::size_t i = 0; i < kGdnLayers; ++i) {
         const auto* src_conv_p = static_cast<const std::byte*>(state_view_.gdn_convolution_states[i].data) +
-                                 src_slot * 10'240ULL * 3ULL * sizeof(std::uint16_t);
+                                 src_slot * static_cast<std::size_t>(geometry::kGdnInQkv) * 3ULL * sizeof(std::uint16_t);
         auto* dst_conv_p = static_cast<std::byte*>(state_view_.gdn_convolution_states[i].data) +
-                           dst_slot * 10'240ULL * 3ULL * sizeof(std::uint16_t);
-        CUDA_CHECK(cudaMemcpyAsync(dst_conv_p, src_conv_p, 10'240ULL * 3ULL * sizeof(std::uint16_t),
+                           dst_slot * static_cast<std::size_t>(geometry::kGdnInQkv) * 3ULL * sizeof(std::uint16_t);
+        CUDA_CHECK(cudaMemcpyAsync(dst_conv_p, src_conv_p, static_cast<std::size_t>(geometry::kGdnInQkv) * 3ULL * sizeof(std::uint16_t),
                                    cudaMemcpyDeviceToDevice, stream));
 
         const std::size_t ssm_elem_size = dtype_size(state_view_.gdn_ssm_states[i].dtype);
@@ -439,10 +443,10 @@ void FlashNextRuntimeAllocation::copy_state_slot(std::uint32_t src_slot, std::ui
 
     // 2. PLE Conv states
     const auto* src_ple_p = static_cast<const std::byte*>(state_view_.ple_convolution_states.data) +
-                            src_slot * 10'240ULL * 9ULL * sizeof(std::uint16_t);
+                            src_slot * static_cast<std::size_t>(geometry::kConcat) * 9ULL * sizeof(std::uint16_t);
     auto* dst_ple_p = static_cast<std::byte*>(state_view_.ple_convolution_states.data) +
-                      dst_slot * 10'240ULL * 9ULL * sizeof(std::uint16_t);
-    CUDA_CHECK(cudaMemcpyAsync(dst_ple_p, src_ple_p, 10'240ULL * 9ULL * sizeof(std::uint16_t),
+                      dst_slot * static_cast<std::size_t>(geometry::kConcat) * 9ULL * sizeof(std::uint16_t);
+    CUDA_CHECK(cudaMemcpyAsync(dst_ple_p, src_ple_p, static_cast<std::size_t>(geometry::kConcat) * 9ULL * sizeof(std::uint16_t),
                                cudaMemcpyDeviceToDevice, stream));
 
     // 3. QSA Raw Keys & Positions
