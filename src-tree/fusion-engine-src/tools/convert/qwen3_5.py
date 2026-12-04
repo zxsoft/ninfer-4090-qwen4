@@ -802,7 +802,10 @@ class _Builder:
             (1, h),
             inputs=(prefix + "ffn_input",),
         )
-        self.group(p + "router", p + shared_score)
+        if not getattr(self, "qwen4", False):
+            # The Flash-Next binder reads the router and the shared-expert gate as two separate
+            # weights; packing them into one 257-row object makes both read the wrong rows.
+            self.group(p + "router", p + shared_score)
         if getattr(self, "fused_experts", False):
             # The Flash-Next binder addresses the routed experts as two batched tensors
             # ({e, 2*ir, h} and {e, h, ir}), not one parameter per expert.

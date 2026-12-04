@@ -143,15 +143,27 @@ class TensorOutput:
                 raise ValueError(f"{obj.id}: NVFP4 bank output needs a weight divisor")
             self.write_bytes(row_begin * (k // 2),
                              codes.contiguous().view(torch.uint8).reshape(rows, k // 2).numpy().tobytes())
-            # TODO(qwen4): the bank's scale plane must be stored swizzled (m128x4) like the rank-two
-            # layout, or the engine reads scales from the wrong slot (MoE outputs ~1e7 too large).
-            # Block-wise swizzling inside this chunked writer trips the byte-coverage check, so the
-            # swizzle has to happen before the write (in the quantiser, for the whole plane).
-            scale_block = scales.contiguous().to(torch.float8_e4m3fn).view(torch.uint8)
-            self.write_bytes(
-                g.scale_plane_offset + row_begin * (k // 16),
-                scale_block.reshape(rows, k // 16).numpy().tobytes(),
+            # The bank stores its scale plane swizzled (m128x4) exactly like the rank-two layout;
+            # writing natural order makes the engine read scales from the wrong slot, which shows up
+            # as MoE outputs ~1e7 times too large. The permutation lives inside 128-row blocks, so a
+            # chunk that is a multiple of 128 rows can be swizzled block by block and still land in
+            # the plane's global order.
+            from .codecs.nvfp4 import swizzle_nvfp4_scales
+
+            natural = (
+                scales.contiguous().to(torch.float8_e4m3fn).view(torch.uint8).reshape(rows, k // 16)
             )
+            for block in range(rows // 128):
+                piece = natural[block * 128 : (block + 1) * 128]
+                swizzled = swizzle_nvfp4_scales(piece, (128, k)).numpy().tobytes()
+                self.write_bytes(
+                    g.scale_plane_offset + (row_begin + block * 128) * (k // 16), swizzled
+                )
+            # Every expert shares the same divisor word. Write the array once, on the LAST chunk, so
+            # the writer sees strictly increasing regions and can merge them into the single
+            # contiguous coverage range it verifies at the end.
+            if row_begin + rows == obj.shape[0] * obj.shape[1]:
+                self.write_bytes(g.weight_divisor_offset, weight_divisor * obj.shape[0])
         elif isinstance(self.format, PackedU4Format):
             # PLE shard: a code plane (two 4-bit codes per byte) followed by a 256-aligned plane of
             # binary16 scales, one per 16-column group. Mirrors QuantLayout::PackedU4G16.
