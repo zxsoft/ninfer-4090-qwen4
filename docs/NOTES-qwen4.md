@@ -898,3 +898,26 @@ B. **decode 内核在该层越界/错位**：与层号相关的 stride 计算。
 下一步（最短路径）：把 `model.gdn` 的数组长度与 `kGdnLayers` 打印一次，
 并在 decode 的 GDN 分支里对 `workspace` 的分区偏移打印层号相关的量；
 重点找 `< kGdnLayers - 1` / `kGdnLayers - 1` 这类上界。
+
+## 第 157 轮：发现一处可疑的列偏移（待验证）
+
+`gdn.cpp` 的 decode 路径：
+
+```cpp
+ops::extract_bf16_columns(scratch.conv_output, 0, scratch.query, stream);
+ops::extract_bf16_columns(scratch.conv_output, geometry::kQsaQkv, scratch.key, stream);
+ops::extract_bf16_columns(scratch.conv_output, 4'096, scratch.value, stream);
+```
+
+GDN 的 in_qkv 布局应为 q(2*kKeyHeads*kKeyDim 的一半) | k | v：
+Qwen4 为 2048 | 2048 | 4096，总 8192（= `kGdnInQkv`，与 conv_ne[0] 一致）。
+
+但这里 key 的起点用的是 **`kQsaQkv` = 4096**（Qwen4），而按布局应是 **2048**。
+同时 value 的起点写死 4096。
+
+若 `extract_bf16_columns` 的第二个参数确实是起始行号，那么 key 会从
+value 区域读取 —— 数值错但不是 NaN，需实测确认。
+
+下一步：在 decode 的 GDN 里分别打印
+query/key/value 三个张量的 bad 计数与范围，确认哪一个先变成 NaN。
+这能直接判断是"偏移错"还是"别的环节"。
