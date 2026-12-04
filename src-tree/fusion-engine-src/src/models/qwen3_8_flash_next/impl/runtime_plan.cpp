@@ -1,4 +1,5 @@
 #include "models/qwen3_8_flash_next/impl/runtime_plan.h"
+#include "models/qwen3_8_flash_next/impl/geometry.h"
 
 #include "ninfer/ops/sampling.h"
 #include "models/qwen3_8_flash_next/impl/text_decode.h"
@@ -119,14 +120,22 @@ compute_fixed_base_bytes(const FlashNextRuntimeConfig& config, std::uint32_t res
 
     // 2. Recurrent states
     const std::size_t single_gdn_conv = checked_align_up_256(
-        checked_mul<std::size_t>(10'240ULL * 3ULL * sizeof(std::uint16_t), resolved_state_slots));
+        checked_mul<std::size_t>(static_cast<std::size_t>(geometry::kGdnInQkv) * 3ULL *
+                                 sizeof(std::uint16_t),
+                             resolved_state_slots));
     const std::size_t gdn_ssm_elem_size = (config.gdn_state_storage == GdnStateStorage::BF16)
                                               ? sizeof(std::uint16_t)
                                               : sizeof(float);
     const std::size_t single_gdn_ssm = checked_align_up_256(
-        checked_mul<std::size_t>(128ULL * 128ULL * 48ULL * gdn_ssm_elem_size, resolved_state_slots));
+        checked_mul<std::size_t>(static_cast<std::size_t>(geometry::kGdnHeadDim) *
+                                 static_cast<std::size_t>(geometry::kGdnHeadDim) *
+                                 static_cast<std::size_t>(geometry::kGdnValueHeads) *
+                                 gdn_ssm_elem_size,
+                             resolved_state_slots));
     const std::size_t ple_conv = checked_align_up_256(
-        checked_mul<std::size_t>(10'240ULL * 9ULL * sizeof(std::uint16_t), resolved_state_slots));
+        checked_mul<std::size_t>(static_cast<std::size_t>(geometry::kConcat) * 9ULL *
+                                 sizeof(std::uint16_t),
+                             resolved_state_slots));
     const std::size_t single_raw_keys = checked_align_up_256(
         checked_mul<std::size_t>(128ULL * 4ULL * sizeof(std::uint16_t), resolved_state_slots));
     const std::size_t single_raw_pos = checked_align_up_256(

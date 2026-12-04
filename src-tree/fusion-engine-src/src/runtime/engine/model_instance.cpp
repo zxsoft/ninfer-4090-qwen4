@@ -703,6 +703,12 @@ ConstructedModel assemble_flash_next(const EngineOptions& requested, DeviceConte
     // exposes two of them (no `extra_rank_reservation_bytes`, `runtime.h:625-629`).
     if (sequence.device_reservation_bytes() != resolution.runtime_reservation_bytes ||
         sequence.kv_capacity() != resolution.resolved_tokens) {
+        std::fprintf(stderr,
+                     "[kv] plan_capacity=%llu resolved_tokens=%llu plan_reserve=%llu resolved_reserve=%llu\n",
+                     static_cast<unsigned long long>(sequence.kv_capacity()),
+                     static_cast<unsigned long long>(resolution.resolved_tokens),
+                     static_cast<unsigned long long>(sequence.device_reservation_bytes()),
+                     static_cast<unsigned long long>(resolution.runtime_reservation_bytes));
         throw std::logic_error("resolved KV capacity does not match the finalized plan");
     }
     // `resolved.context_cache` is not taken from the plan here: the fusion SequencePlan exposes
