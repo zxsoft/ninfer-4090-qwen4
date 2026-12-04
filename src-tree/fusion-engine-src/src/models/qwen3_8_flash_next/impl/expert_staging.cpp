@@ -2008,7 +2008,11 @@ MoeWeights stage_flash_next_moe_experts(const MoeWeights& weights,
     }
 
     const double t_enter_ms = host_now_ms();
-    const std::int32_t paths = scratch.ids.ne[0] * tokens;
+    // The ids tensor is the authority for how many (token, path) entries exist: `tokens` here can be
+    // the padded MoE wave width (>= the real token count), so multiplying by it over-counts and the
+    // D2H below reads past the ids allocation. That showed up as an IllegalAddress at the very next
+    // stream synchronise, only from the second decode round on.
+    const std::int32_t paths = scratch.ids.ne[0] * scratch.ids.ne[1];
     if (paths > kMaxStagedPaths) {
         throw std::runtime_error("Flash-Next expert staging: one call asked for more routed paths "
                                  "than the staging bookkeeping holds");
