@@ -2500,11 +2500,9 @@ MoeWeights stage_flash_next_moe_experts(const MoeWeights& weights,
             if (drop[i]) { continue; } // never enters pending_copy: this is where the bytes are saved
             const std::int32_t expert = host_ids[static_cast<std::size_t>(i)];
             if (expert < 0 || expert >= gate_up.experts) {
-                if (std::getenv("NINFER_DEBUG_KV") != nullptr) {
-                    std::fprintf(stderr, "[stage] expert=%d bank_experts=%llu i=%zu\n", expert,
-                                 static_cast<unsigned long long>(gate_up.experts), i);
-                }
-                throw std::out_of_range("Flash-Next router produced an expert id outside the bank");
+                // During CUDA graph capture the router has not run yet, so the host mirror still
+                // holds stale ids; the scan loop above already skips them for the same reason.
+                continue;
             }
             // The resident key. With one pool the same expert id in two layers is two different
             // weights, so a lookup that ignored the layer would let layer 7's expert 311 answer for

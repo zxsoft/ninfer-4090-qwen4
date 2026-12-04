@@ -53,10 +53,10 @@ void flash_next_ple_decode(const Tensor& hidden, const Tensor& gathered_embeddin
     const std::int32_t batch       = hidden.ne[1];
     const std::int32_t state_slots = convolution_states.ne[2];
     if (!exact_tensor(hidden, DType::BF16, static_cast<std::size_t>(geometry::kConcat), batch) || batch < 1 || batch > 8 ||
-        !exact_tensor(gathered_embedding, DType::BF16, 2'560, batch) ||
+        !exact_tensor(gathered_embedding, DType::BF16, geometry::kHidden, batch) ||
         !exact_tensor(output, DType::BF16, static_cast<std::size_t>(geometry::kConcat), batch) ||
-        !exact_bf16_weight(weights.key_projection, static_cast<std::size_t>(geometry::kConcat), 2'560) ||
-        !exact_bf16_weight(weights.value_projection, 2'560, 2'560) ||
+        !exact_bf16_weight(weights.key_projection, static_cast<std::size_t>(geometry::kConcat), geometry::kHidden) ||
+        !exact_bf16_weight(weights.value_projection, geometry::kHidden, geometry::kHidden) ||
         !exact_tensor(weights.query_norm, DType::BF16, geometry::kConcat) ||
         !exact_tensor(weights.key_norm, DType::BF16, geometry::kConcat) ||
         !exact_tensor(weights.conv_norm, DType::BF16, geometry::kConcat) ||
@@ -90,10 +90,10 @@ void flash_next_ple_prefill_chunk(const Tensor& hidden, const Tensor& gathered_e
     const std::int32_t tokens      = hidden.ne[1];
     const std::int32_t state_slots = convolution_states.ne[2];
     if (!exact_tensor(hidden, DType::BF16, static_cast<std::size_t>(geometry::kConcat), tokens) || tokens < 1 ||
-        !exact_tensor(gathered_embedding, DType::BF16, 2'560, tokens) ||
+        !exact_tensor(gathered_embedding, DType::BF16, geometry::kHidden, tokens) ||
         !exact_tensor(output, DType::BF16, static_cast<std::size_t>(geometry::kConcat), tokens) ||
-        !exact_bf16_weight(weights.key_projection, static_cast<std::size_t>(geometry::kConcat), 2'560) ||
-        !exact_bf16_weight(weights.value_projection, 2'560, 2'560) ||
+        !exact_bf16_weight(weights.key_projection, static_cast<std::size_t>(geometry::kConcat), geometry::kHidden) ||
+        !exact_bf16_weight(weights.value_projection, geometry::kHidden, geometry::kHidden) ||
         !exact_tensor(weights.query_norm, DType::BF16, geometry::kConcat) ||
         !exact_tensor(weights.key_norm, DType::BF16, geometry::kConcat) ||
         !exact_tensor(weights.conv_norm, DType::BF16, geometry::kConcat) ||
