@@ -1,6 +1,7 @@
 ﻿#pragma once
 
 #include <cstddef>
+#include "models/qwen3_8_flash_next/impl/geometry.h"
 #include <cstdint>
 #include <array>
 #include <span>
@@ -11,10 +12,14 @@ class InputFile;
 
 namespace ninfer::models::qwen3_8_flash_next::detail {
 
-inline constexpr std::uint64_t kPleRowsPerShard = 2'500'012;
+// These mirror the build geometry: Flash-Next ships 2'500'012 rows of width 160 per shard, Qwen4
+// 1'250'028 of width 128. They were pinned to the Flash-Next numbers, so a converted Qwen4 table was
+// addressed with the wrong shard stride and every gathered row came from the wrong place.
+inline constexpr std::uint64_t kPleRowsPerShard =
+    static_cast<std::uint64_t>(geometry::kPleRowsPerShard);
 inline constexpr std::uint64_t kPleShardCount   = 128;
 inline constexpr std::uint64_t kPleTableRows    = kPleRowsPerShard * kPleShardCount;
-inline constexpr std::uint64_t kPleRowWidth     = 160;
+inline constexpr std::uint64_t kPleRowWidth = static_cast<std::uint64_t>(geometry::kPleWidth);
 
 struct PleRowAddress {
     std::uint32_t shard;
