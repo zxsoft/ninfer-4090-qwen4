@@ -37,14 +37,14 @@ void validate_common(const Tensor& hidden, const Tensor& block_input,
         block_input.ne[0] != geometry::kHidden || block_input.ne[1] != tokens || block_input.ne[2] != 1 ||
         block_input.ne[3] != 1 || !block_input.is_contiguous() ||
         !aligned_to(block_input.data, 16) || scratch.normalized.dtype != DType::BF16 ||
-        scratch.normalized.ne[0] != geometry::kConcat || scratch.normalized.ne[1] != tokens ||
+        scratch.normalized.ne[0] != geometry::kConcat || scratch.normalized.ne[1] < tokens ||
         scratch.low_rank.dtype != DType::BF16 || scratch.low_rank.ne[0] != geometry::kHcLowRank ||
-        scratch.low_rank.ne[1] != tokens || scratch.injection.dtype != DType::FP32 ||
-        scratch.injection.ne[0] != geometry::kStreams || scratch.injection.ne[1] != tokens ||
+        scratch.low_rank.ne[1] < tokens || scratch.injection.dtype != DType::FP32 ||
+        scratch.injection.ne[0] != geometry::kStreams || scratch.injection.ne[1] < tokens ||
         scratch.up_gemm.dtype != DType::BF16 || scratch.up_gemm.ne[0] != geometry::kConcat ||
-        scratch.up_gemm.ne[1] != tokens || scratch.down_split.dtype != DType::FP32 ||
+        scratch.up_gemm.ne[1] < tokens || scratch.down_split.dtype != DType::FP32 ||
         scratch.down_split.ne[0] != geometry::kHcLowRank ||
-        scratch.down_split.ne[1] != tokens * kHyperDownSplitK ||
+        scratch.down_split.ne[1] < tokens * kHyperDownSplitK ||
         !scratch.normalized.is_contiguous() || !scratch.low_rank.is_contiguous() ||
         !scratch.injection.is_contiguous() || !scratch.up_gemm.is_contiguous() ||
         !scratch.down_split.is_contiguous() ||
@@ -106,7 +106,7 @@ void flash_next_hyper_inject(const Tensor& block_output, const Tensor& injection
         !aligned_to(hidden.data, 16) || block_output.dtype != DType::BF16 ||
         block_output.ne[0] != geometry::kHidden || block_output.ne[1] != tokens ||
         !block_output.is_contiguous() || !aligned_to(block_output.data, 16) ||
-        injection.dtype != DType::FP32 || injection.ne[0] != 4 || injection.ne[1] != tokens ||
+        injection.dtype != DType::FP32 || injection.ne[0] != 4 || injection.ne[1] < tokens ||
         !injection.is_contiguous() || !aligned_to(injection.data, 16) || stream == nullptr) {
         throw std::invalid_argument("Flash-Next hyper injection received invalid exact tensors");
     }
