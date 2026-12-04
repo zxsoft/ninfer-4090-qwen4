@@ -85,6 +85,14 @@ void flash_next_hyper_prepare(const Tensor& hidden, const HyperConnectionWeights
         !exact_bf16_weight(weights.input_mix_up, static_cast<std::size_t>(geometry::kConcat),
                            geometry::kHcLowRank) ||
         !exact_bf16_weight(weights.block_inject, geometry::kStreams, geometry::kConcat) || stream == nullptr) {
+        if (std::getenv("NINFER_DEBUG_KV") != nullptr) {
+            std::fprintf(stderr,
+                         "[hyper-w] norm=%d,%d,%d down=%d,%d up=%d,%d inj=%d,%d\n",
+                         weights.norm.ne[0], weights.norm.ne[1], weights.norm.ne[2],
+                         weights.input_mix_down.n, weights.input_mix_down.k,
+                         weights.input_mix_up.n, weights.input_mix_up.k,
+                         weights.block_inject.n, weights.block_inject.k);
+        }
         throw std::invalid_argument("Flash-Next hyper connection received invalid weights");
     }
     flash_next_hyper_prepare_launch(hidden, weights, scratch, block_input, stream);
