@@ -123,6 +123,34 @@ def qwen3_6_35b_a3b(model, recipe, sources):
         _assign(recipe, name, format)
 
 
+def qwen4_35b_a3b(model, recipe, sources):
+    """Qwen4-35B-A3B mainline: MoE + hyper-connections on both sub-blocks and at the tail.
+
+    `_optional` only covers tensors that feed a projection, so the hyper-connection mixers, the
+    embedding and the output head have to be assigned explicitly or the writer skips them.
+    """
+    if "num_experts" not in model.config:
+        raise ValueError("this official recipe requires Qwen4 MoE mathematics")
+    _optional(model, recipe)
+    _assign(recipe, "text/token_embedding", Q8)
+    _assign(recipe, "text/output_head", Q6)
+    for name in model.parameters:
+        if "hyper_connection/" in name:
+            _assign(recipe, name, Q8)
+    for name, parameter in model.parameters.items():
+        if not name.startswith("text/layers/") or not parameter.projection:
+            continue
+        if name.endswith(
+            ("/gdn/a_projection", "/gdn/b_projection", "/moe/router", "/moe/shared_score")
+        ):
+            continue
+        if "/moe/experts/" in name:
+            format = Q4 if not name.endswith("/down") else Q6
+        else:
+            format = Q8
+        _assign(recipe, name, format)
+
+
 def qwen3_6_27b_nvfp4(model, recipe, sources):
     if "num_experts" in model.config:
         raise ValueError("this official recipe requires Qwen3.5 Dense mathematics")
@@ -343,5 +371,6 @@ RECIPES = {
     "qwen3_8_27b_nvfp4_nvidia": qwen3_8_27b_nvfp4_nvidia,
     "qwen3_8_27b_nvfp4_orcarouter": qwen3_8_27b_nvfp4_orcarouter,
     "qwen3_6_35b_a3b": qwen3_6_35b_a3b,
+    "qwen4_35b_a3b": qwen4_35b_a3b,
     "qwen3_6_35b_a3b_nvfp4": qwen3_6_35b_a3b_nvfp4,
 }
