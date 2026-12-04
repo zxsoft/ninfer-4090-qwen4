@@ -299,6 +299,21 @@ void flash_next_text_decode_core(const TextModelView& model, const Tensor& embed
     // 1. Repeat embedding into 4 hyperconnection streams
     repeat_embedding_to_hyper_streams(embedding, round_ws.hyper_hidden, stream);
     if (std::getenv("NINFER_DEBUG_SAMPLE") != nullptr) {
+        const std::size_t n = static_cast<std::size_t>(round_ws.hyper_hidden.ne[0]) *
+                              round_ws.hyper_hidden.ne[1];
+        std::vector<std::uint16_t> host(n);
+        cudaMemcpyAsync(host.data(), round_ws.hyper_hidden.data, n * sizeof(std::uint16_t),
+                        cudaMemcpyDeviceToHost, stream);
+        cudaStreamSynchronize(stream);
+        std::size_t bad = 0;
+        for (std::size_t i = 0; i < n; ++i) {
+            const std::uint32_t bits = static_cast<std::uint32_t>(host[i]) << 16U;
+            float v = 0.0F; std::memcpy(&v, &bits, sizeof(v));
+            if (!std::isfinite(v)) { ++bad; }
+        }
+        std::fprintf(stderr, "[decA-init] hyper_hidden n=%zu bad=%zu\n", n, bad);
+    }
+    if (std::getenv("NINFER_DEBUG_SAMPLE") != nullptr) {
         const auto report = [&](const char* label, const Tensor& t) {
             const std::size_t elements = static_cast<std::size_t>(t.ne[0]) * t.ne[1];
             static std::vector<std::uint16_t> host;
@@ -408,6 +423,21 @@ void flash_next_text_decode_core(const TextModelView& model, const Tensor& embed
         flash_next_hyper_inject(round_ws.block_output, round_ws.hyper_scratch.injection,
                                 round_ws.hyper_hidden, stream);
         emit_state(prefix + "hyper_after_mlp", round_ws.hyper_hidden);
+        if (std::getenv("NINFER_DEBUG_SAMPLE") != nullptr) {
+            const std::size_t n = static_cast<std::size_t>(round_ws.hyper_hidden.ne[0]) *
+                                  round_ws.hyper_hidden.ne[1];
+            std::vector<std::uint16_t> host(n);
+            cudaMemcpyAsync(host.data(), round_ws.hyper_hidden.data, n * sizeof(std::uint16_t),
+                            cudaMemcpyDeviceToHost, stream);
+            cudaStreamSynchronize(stream);
+            std::size_t bad = 0;
+            for (std::size_t i = 0; i < n; ++i) {
+                const std::uint32_t bits = static_cast<std::uint32_t>(host[i]) << 16U;
+                float v = 0.0F; std::memcpy(&v, &bits, sizeof(v));
+                if (!std::isfinite(v)) { ++bad; }
+            }
+            if (bad != 0) { std::fprintf(stderr, "[layerA] %zu bad=%zu/%zu\n", layer, bad, n); }
+        }
     }
 
     if (state.mtp_backbone_hidden.data != nullptr) {
@@ -437,6 +467,7 @@ void flash_next_text_decode_core(const TextModelView& model, const Tensor& embed
                      model.final_mixer.input_mix_down.k, model.final_mixer.input_mix_up.n,
                      model.final_mixer.input_mix_up.k);
     }
+    if (std::getenv("NINFER_DEBUG_SAMPLE") != nullptr) { std::fprintf(stderr, "[mix-site-A] tokens=%d\n", round_ws.hyper_hidden.ne[1]); }
     flash_next_hyper_mix(round_ws.hyper_hidden, model.final_mixer, round_ws.hyper_scratch,
                          final_hidden, stream);
     emit_state("final_hidden", final_hidden);
@@ -594,7 +625,7 @@ void flash_next_text_prefill_chunk(const TextModelView& model, const Tensor& emb
             std::fprintf(stderr, "[pre-prepare] done tokens=%zu\n", tokens_n);
         }        flash_next_hyper_prepare(round_ws.hyper_hidden, model.layers[layer].attention_hyper,
                                  round_ws.hyper_scratch, round_ws.block_input, stream);
-        if (std::getenv("NINFER_DEBUG_SAMPLE") != nullptr && layer == 0) {
+        if (std::getenv("NINFER_DEBUG_SAMPLE") != nullptr && layer == 3) {
             const auto rep = [&](const char* label, const Tensor& t) {
                 const std::size_t stride = static_cast<std::size_t>(t.ne[0]);
                 const std::size_t nt = static_cast<std::size_t>(t.ne[1]);
@@ -619,7 +650,7 @@ void flash_next_text_prefill_chunk(const TextModelView& model, const Tensor& emb
             rep("normalized", round_ws.hyper_scratch.normalized);
             rep("low_rank", round_ws.hyper_scratch.low_rank);
         }
-        if (std::getenv("NINFER_DEBUG_SAMPLE") != nullptr && layer == 0) {
+        if (std::getenv("NINFER_DEBUG_SAMPLE") != nullptr && layer == 3) {
             const auto rep = [&](const char* label, const Tensor& t) {
                 const std::size_t n = static_cast<std::size_t>(t.ne[0]) * t.ne[1];
                 std::vector<std::uint16_t> host(n);
@@ -652,9 +683,27 @@ void flash_next_text_prefill_chunk(const TextModelView& model, const Tensor& emb
             emit_state(prefix + "selected_counts", round_ws.selected_counts);
             emit_state(prefix + "selected_blocks", round_ws.selected_blocks);
             QsaStageEmitter qsa_emit;
-            if (sink && sink->on_state) {
-                qsa_emit = [&](std::string_view name, const Tensor& t) { emit_state(prefix + std::string(name), t); };
-            }
+            qsa_emit = [&](std::string_view name, const Tensor& t) {
+                if (std::getenv("NINFER_DEBUG_SAMPLE") != nullptr && layer == 3) {
+                    const std::size_t n = static_cast<std::size_t>(t.ne[0]) *
+                                          (t.ne[1] > 0 ? t.ne[1] : 1);
+                    std::vector<std::uint16_t> host(n);
+                    CUDA_CHECK(cudaMemcpyAsync(host.data(), t.data, n * sizeof(std::uint16_t),
+                                               cudaMemcpyDeviceToHost, stream));
+                    CUDA_CHECK(cudaStreamSynchronize(stream));
+                    std::size_t bad = 0; float lo = 0.0F, hi = 0.0F; std::size_t fin = 0;
+                    for (std::size_t i = 0; i < n; ++i) {
+                        const std::uint32_t bits = static_cast<std::uint32_t>(host[i]) << 16U;
+                        float v = 0.0F; std::memcpy(&v, &bits, sizeof(v));
+                        if (!std::isfinite(v)) { ++bad; continue; }
+                        if (fin == 0) { lo = hi = v; } else { lo = std::min(lo, v); hi = std::max(hi, v); }
+                        ++fin;
+                    }
+                    std::fprintf(stderr, "[qsa-stage] %s n=%zu lo=%.3f hi=%.3f bad=%zu\n",
+                                 std::string(name).c_str(), n, lo, hi, bad);
+                }
+                if (sink && sink->on_state) { emit_state(prefix + std::string(name), t); }
+            };
             if (std::getenv("NINFER_DEBUG_SAMPLE") != nullptr && layer == 3) {
                 const std::size_t n = static_cast<std::size_t>(round_ws.selected_counts.ne[0]) *
                                       round_ws.selected_counts.ne[1];
@@ -831,6 +880,7 @@ void flash_next_text_prefill_chunk(const TextModelView& model, const Tensor& emb
                      model.final_mixer.input_mix_down.k, model.final_mixer.input_mix_up.n,
                      model.final_mixer.input_mix_up.k);
     }
+    if (std::getenv("NINFER_DEBUG_SAMPLE") != nullptr) { std::fprintf(stderr, "[mix-site-B] tokens=%d\n", round_ws.hyper_hidden.ne[1]); }
     flash_next_hyper_mix(last_hidden, model.final_mixer, round_ws.single_token_hyper_scratch,
                          final_hidden, stream);
     emit_state("final_hidden", final_hidden);
