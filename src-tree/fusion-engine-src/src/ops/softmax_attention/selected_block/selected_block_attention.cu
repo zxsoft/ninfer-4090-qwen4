@@ -23,7 +23,7 @@ __device__ int selected_token(int ordinal, int count, int complete, const int* s
 #include "prefill.cuh"
 constexpr int kWarps = 4;
 constexpr int kThreads = 32 * kWarps;
-constexpr int kPartialStride = 288; // 256 values and two statistics; align rows to 128 bytes.
+constexpr int kPartialStride = 288; // selected_block_geometry::kHeadDim values and two statistics; align rows to 128 bytes.
 
 constexpr int kPartitions = 16;
 
@@ -42,7 +42,7 @@ __global__ __launch_bounds__(kThreads) void selected_attention_split_kernel(
     const int* __restrict__ counts, const int* __restrict__ tables, int logical_pages,
     const StorageT* __restrict__ keys, const StorageT* __restrict__ values,
     float* __restrict__ partial) {
-    __shared__ float numerators[kWarps][256];
+    __shared__ float numerators[kWarps][selected_block_geometry::kHeadDim];
     __shared__ float maxima[kWarps];
     __shared__ float sums[kWarps];
     __shared__ float factors[kWarps];
@@ -59,7 +59,8 @@ __global__ __launch_bounds__(kThreads) void selected_attention_split_kernel(
     const int end = total * (split + 1) / splits;
     const auto* selected = selections + batch * 512;
     const auto* table = tables + table_rows[batch] * logical_pages;
-    const auto* q = query + (batch * 24 + head) * 256;
+    const auto* q = query + (batch * selected_block_geometry::kQsaHeads + head) *
+                        selected_block_geometry::kHeadDim;
     float qvalues[8];
     float accumulator[8]{};
     #pragma unroll
@@ -69,7 +70,7 @@ __global__ __launch_bounds__(kThreads) void selected_attention_split_kernel(
     for (int ordinal = begin + warp; ordinal < end; ordinal += kWarps) {
         const int token = selected_token(ordinal, count, complete, selected);
         const int page = table[token / 64];
-        const auto offset = ((static_cast<std::int64_t>(page) * 2 + head / 12) * 64 + token % 64) * 256;
+        const auto offset = ((static_cast<std::int64_t>(page) * 2 + head / (selected_block_geometry::kQsaHeads / selected_block_geometry::kQsaKvHeads)) * 64 + token % 64) * selected_block_geometry::kHeadDim;
         float score = 0.0F;
         #pragma unroll
         for (int i = 0; i < 8; ++i) {
@@ -91,7 +92,7 @@ __global__ __launch_bounds__(kThreads) void selected_attention_split_kernel(
     for (int i = 0; i < 8; ++i) { numerators[warp][lane + 32 * i] = accumulator[i]; }
     if (lane == 0) { maxima[warp] = maximum; sums[warp] = denominator; }
     __syncthreads();
-    auto* result = partial + ((batch * 24 + head) * splits + split) * kPartialStride;
+    auto* result = partial + ((batch * selected_block_geometry::kQsaHeads + head) * splits + split) * kPartialStride;
     if (threadIdx.x == 0) {
         float merged_max = -CUDART_INF_F;
         #pragma unroll
@@ -102,11 +103,11 @@ __global__ __launch_bounds__(kThreads) void selected_attention_split_kernel(
             factors[w] = sums[w] > 0.0F ? expf(maxima[w] - merged_max) : 0.0F;
             merged_sum += factors[w] * sums[w];
         }
-        result[256] = merged_max;
+        result[selected_block_geometry::kHeadDim] = merged_max;
         result[257] = merged_sum;
     }
     __syncthreads();
-    for (int dim = threadIdx.x; dim < 256; dim += kThreads) {
+    for (int dim = threadIdx.x; dim < selected_block_geometry::kHeadDim; dim += kThreads) {
         float sum = 0.0F;
         #pragma unroll
         for (int w = 0; w < kWarps; ++w) { sum = fmaf(numerators[w][dim], factors[w], sum); }
@@ -118,17 +119,17 @@ __global__ void selected_attention_merge_kernel(const float* __restrict__ partia
                                                  __nv_bfloat16* __restrict__ output, int splits) {
     __shared__ float factors[16];
     __shared__ float denominator;
-    const int row = blockIdx.y * 24 + blockIdx.x;
+    const int row = blockIdx.y * selected_block_geometry::kQsaHeads + blockIdx.x;
     const auto* values = partial + row * splits * kPartialStride;
     if (threadIdx.x < 32) {
         const int lane = threadIdx.x;
-        float maximum = lane < splits ? values[lane * kPartialStride + 256] : -CUDART_INF_F;
+        float maximum = lane < splits ? values[lane * kPartialStride + selected_block_geometry::kHeadDim] : -CUDART_INF_F;
         #pragma unroll
         for (int offset = 16; offset > 0; offset >>= 1) {
             maximum = fmaxf(maximum, __shfl_xor_sync(0xffffffffU, maximum, offset));
         }
         const float sum = lane < splits ? values[lane * kPartialStride + 257] : 0.0F;
-        const float factor = sum > 0.0F ? expf(values[lane * kPartialStride + 256] - maximum) : 0.0F;
+        const float factor = sum > 0.0F ? expf(values[lane * kPartialStride + selected_block_geometry::kHeadDim] - maximum) : 0.0F;
         if (lane < splits) { factors[lane] = factor; }
         const float total = warp_sum(factor * sum);
         if (lane == 0) { denominator = total; }
@@ -138,7 +139,7 @@ __global__ void selected_attention_merge_kernel(const float* __restrict__ partia
     for (int split = 0; split < splits; ++split) {
         value = fmaf(values[split * kPartialStride + threadIdx.x], factors[split], value);
     }
-    output[row * 256 + threadIdx.x] = __float2bfloat16_rn(denominator > 0.0F ? value / denominator : 0.0F);
+    output[row * selected_block_geometry::kHeadDim + threadIdx.x] = __float2bfloat16_rn(denominator > 0.0F ? value / denominator : 0.0F);
 }
 
 
@@ -151,7 +152,7 @@ bool exact(const Tensor& tensor, DType type, int n0, int n1 = 1, int n2 = 1, int
 
 std::size_t selected_block_attention_workspace_capacity_bytes(int batch) {
     if (batch < 1 || batch > 8) { throw std::invalid_argument("selected_block_attention: invalid batch"); }
-    return static_cast<std::size_t>(batch) * 24 * kPartitions * kPartialStride * sizeof(float);
+    return static_cast<std::size_t>(batch) * selected_block_geometry::kQsaHeads * kPartitions * kPartialStride * sizeof(float);
 }
 
 void selected_block_attention(const Tensor& query, const Tensor& positions,
@@ -177,9 +178,9 @@ void selected_block_attention(const Tensor& query, const Tensor& positions,
     }
     const auto scope = workspace.scope();
     const int splits = kPartitions;
-    const auto partial = workspace.alloc(DType::FP32, {kPartialStride, splits, 24, batch}, 256);
+    const auto partial = workspace.alloc(DType::FP32, {kPartialStride, splits, selected_block_geometry::kQsaHeads, batch}, selected_block_geometry::kHeadDim);
     const auto launch = [&]<class StorageT>() {
-        selected_attention_split_kernel<StorageT><<<dim3(24, batch, splits), kThreads, 0, stream>>>(
+        selected_attention_split_kernel<StorageT><<<dim3(selected_block_geometry::kQsaHeads, batch, splits), kThreads, 0, stream>>>(
             static_cast<const __nv_bfloat16*>(query.data), static_cast<const int*>(positions.data),
             static_cast<const int*>(table_rows.data), static_cast<const int*>(selections.data),
             static_cast<const int*>(counts.data), static_cast<const int*>(cache.block_tables.data),
@@ -189,7 +190,7 @@ void selected_block_attention(const Tensor& query, const Tensor& positions,
     if (type == DType::BF16) { launch.template operator()<__nv_bfloat16>(); }
     else { launch.template operator()<__nv_fp8_e4m3>(); }
     CUDA_CHECK(cudaGetLastError());
-    selected_attention_merge_kernel<<<dim3(24, batch), 256, 0, stream>>>(
+    selected_attention_merge_kernel<<<dim3(selected_block_geometry::kQsaHeads, batch), selected_block_geometry::kHeadDim, 0, stream>>>(
         static_cast<const float*>(partial.data), static_cast<__nv_bfloat16*>(output.data), splits);
     CUDA_CHECK(cudaGetLastError());
 }
