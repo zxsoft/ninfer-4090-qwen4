@@ -640,7 +640,7 @@ class _Builder:
             config["moe_intermediate_size"],
             config["shared_expert_intermediate_size"],
         )
-        sp, p = source_prefix + "mlp.", prefix + "moe/"
+        sp, p = source_prefix + "mlp.", prefix + getattr(self, "moe_dir", "moe/")
         self.add(
             p + "router",
             store,
@@ -712,12 +712,16 @@ class _Builder:
                          source_prefix + src + "input_mix_weight_down.weight", (lowrank, concat))
                 self.add(base + "input_mix/up", store,
                          source_prefix + src + "input_mix_weight_up.weight", (concat, lowrank))
-                self.add(base + "inject", store,
+                self.add(base + "block_inject", store,
                          source_prefix + src + "block_inject_weight.weight", (4, concat))
             if mixer == "full_attention" or mixer == "indexed_attention":
                 self.attention(prefix, source_prefix, store, config)
             else:
                 self.gdn(prefix, source_prefix, store, config)
+            # The Flash-Next binder addresses the MoE sub-tree as `mlp/`, the Qwen3.5 line as `moe/`.
+            # The Flash-Next binder spells the MoE sub-tree `mlp/` and its shared expert
+            # `shared_expert/`; the Qwen3.5 line uses `moe/` and `shared/`.
+            self.moe_dir = "mlp/"
             if "num_experts" in config:
                 self.moe(prefix, source_prefix, store, config)
             else:

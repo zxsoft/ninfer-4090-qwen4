@@ -134,16 +134,23 @@ def qwen4_35b_a3b(model, recipe, sources):
     if "num_experts" not in model.config:
         raise ValueError("this official recipe requires Qwen4 MoE mathematics")
     _optional(model, recipe)
-    _assign(recipe, "text/token_embedding", Q8)
-    _assign(recipe, "text/output_head", Q6)
+    # The engine binds these two full-vocabulary matrices in BF16; keep them unquantized so the
+    # artifact's declared format matches what the target asks for.
+    _assign(recipe, "text/token_embedding", "bf16", method=cast_direct)
+    _assign(recipe, "text/output_head", "bf16", method=cast_direct)
     for name in model.parameters:
         if "hyper_connection/" in name:
-            _assign(recipe, name, Q8)
+            # The engine binds the hyper-connection norm/mixers in BF16.
+            _assign(recipe, name, "bf16", method=cast_direct)
     for name, parameter in model.parameters.items():
         if not name.startswith("text/layers/") or not parameter.projection:
             continue
         if name.endswith(
-            ("/gdn/a_projection", "/gdn/b_projection", "/moe/router", "/moe/shared_score")
+            (
+                "/gdn/a_projection", "/gdn/b_projection",
+                "/moe/router", "/moe/shared_score",
+                "/mlp/router", "/mlp/shared_score",
+            )
         ):
             continue
         if "/moe/experts/" in name:

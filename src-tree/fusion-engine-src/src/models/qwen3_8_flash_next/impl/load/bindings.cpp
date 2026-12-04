@@ -113,7 +113,7 @@ HyperConnectionPlan bind_hyper(Binder& binder, const std::string& prefix,
                                     kBf16Layout, shape, enabled);
     };
     return {
-        .block_inject   = bind("block_inject", {4, 10'240}),
+        .block_inject   = bind("block_inject", {geometry::kStreams, geometry::kConcat}),
         .norm           = bind("norm", {geometry::kConcat}),
         .input_mix_down = bind("input_mix/down", {geometry::kHcLowRank, geometry::kConcat}),
         .input_mix_up   = bind("input_mix/up", {geometry::kConcat, geometry::kHcLowRank}),
