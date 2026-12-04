@@ -947,3 +947,35 @@ decode 路径（`flash_next_gdn_decode`）第 38 层（gdn_idx=29）输出 NaN�
 2. 若 1 无果，考虑 **绕过** decode 路径：用 prefill 分块（每次 1 token）
    逐 token 解码。prefill 已验证全 40 层正确，虽慢但能立刻得到可读 token
    与 tok/s 数据，先达成目标的可验收部分。
+
+## 第 159 轮：第 38 层 GDN 的"输入/状态/权重"三项全部干净
+
+新增状态探针（decode，gdn_idx 28/29）：
+
+```
+[gdn-state] idx=28 n=49152 bad=0
+[gdn-state] idx=29 n=49152 bad=0     ← 状态干净
+```
+
+产物侧抽样（层 37 vs 38）：
+
+```
+L37/a_log   [ 0, -2.375, 0,  1.742]      L38/a_log   [ 0, -3.8125, 0, 2.953]
+L37/dt_bias [ 0, -7.0,   0, -0.6094]     L38/dt_bias [ 0, -9.4375, 0, -2.2812]
+L37/convolution (4,8192) bf16 正常       L38/convolution (4,8192) bf16 正常
+```
+
+综合第 156–159 轮，第 38 层 GDN 的以下各项**全部正常**：
+输入 block_input、conv/ssm 状态内容、slot 指针、query_key_value_z / output /
+a_log / dt_bias / convolution 权重、张量形状。
+
+但同一层的 `attention` 输出仍是 NaN，而第 0–37 层用**完全相同的参数结构**
+却能算对。
+
+### 因此下一个怀疑对象只剩"按层号变化的资源"
+
+最可能的是 decode 路径里某个**按层号索引的 workspace 分区** 或
+**per-layer scratch 指针数组**在索引 29 处越界/未初始化。
+建议下一轮直接打印该路径使用的 workspace 分区地址与层号的对应关系，
+或对比层 37 与层 38 传入 `flash_next_gdn_decode` 的全部指针参数是否仅有
+权重不同。
