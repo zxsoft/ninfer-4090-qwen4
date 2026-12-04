@@ -579,8 +579,10 @@ MoeWeights load_moe(const MoePlan& plan, const artifact::MaterializedArtifact& b
                    ? host_nvfp4_expert_bank_view(backing, handle, experts, rows, columns)
                    : materialized_nvfp4_expert_bank_view(backing, handle, experts, rows, columns);
     };
-    out.expert_gate_up = bank(plan.expert_gate_up, 512, 1'280, 2'560);
-    out.expert_down    = bank(plan.expert_down, 512, 2'560, 640);
+    out.expert_gate_up = bank(plan.expert_gate_up, geometry::kExperts, geometry::kExpertGateUp,
+                              geometry::kHidden);
+    out.expert_down    = bank(plan.expert_down, geometry::kExperts, geometry::kHidden,
+                              geometry::kMoeInter);
     return out;
 }
 
