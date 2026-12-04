@@ -1,3 +1,14 @@
+## 第 207 轮：波宽是设计内的旋钮，不是缺陷
+
+`moe.cpp:moe_wave_tokens()` 显示 `tokens=8` 是**刻意的运行时旋钮**
+（`NINFER_FLASH_NEXT_MOE_WAVE`，8..32，默认 `kMaxStagedTokens`），
+且 staging 内有 "distinct-expert guard"，故意把"猜错宽度"变成响亮的拒绝
+而不是静默破坏。
+
+实测 `NINFER_FLASH_NEXT_MOE_WAVE=8 EXPERTS_SLOTS=64` 仍然在第 2 轮崩溃
+（输出 `arel.`）→ **第 206 轮的"波宽"线索排除**。
+
+至此第 195–207 轮共排除 13 项假设，仍未定位第 2 轮 IllegalAddress。
 ## 第 206 轮：发现 staging 按固定 8-token 波宽工作（与实际 1 token 不符）
 
 把 `NINFER_FLASH_NEXT_EXPERTS_SLOTS` 压到 8 触发了一条极有价值的报错：
