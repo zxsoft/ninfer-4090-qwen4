@@ -396,6 +396,20 @@ void flash_next_text_decode_core(const TextModelView& model, const Tensor& embed
     }
 
     // 3. Final hyper mixer -> final_hidden [2560, B]
+    if (std::getenv("NINFER_DEBUG_SAMPLE") != nullptr) {
+        std::fprintf(stderr, "[mixer] norm=(%d,%d,%d) down=(%d,%d) up=(%d,%d)\n",
+                     model.final_mixer.norm.ne[0], model.final_mixer.norm.ne[1],
+                     model.final_mixer.norm.ne[2], model.final_mixer.input_mix_down.n,
+                     model.final_mixer.input_mix_down.k, model.final_mixer.input_mix_up.n,
+                     model.final_mixer.input_mix_up.k);
+    }
+    if (std::getenv("NINFER_DEBUG_SAMPLE") != nullptr) {
+        std::fprintf(stderr, "[mixer] norm=(%d,%d,%d) down=(%d,%d) up=(%d,%d)\n",
+                     model.final_mixer.norm.ne[0], model.final_mixer.norm.ne[1],
+                     model.final_mixer.norm.ne[2], model.final_mixer.input_mix_down.n,
+                     model.final_mixer.input_mix_down.k, model.final_mixer.input_mix_up.n,
+                     model.final_mixer.input_mix_up.k);
+    }
     flash_next_hyper_mix(round_ws.hyper_hidden, model.final_mixer, round_ws.hyper_scratch,
                          final_hidden, stream);
     emit_state("final_hidden", final_hidden);
@@ -590,6 +604,13 @@ void flash_next_text_prefill_chunk(const TextModelView& model, const Tensor& emb
         CUDA_CHECK(cudaMemcpyAsync(out_hyper_hidden->data, last_hidden.data,
                                    10'240ULL * sizeof(std::uint16_t), cudaMemcpyDeviceToDevice,
                                    stream));
+    }
+    if (std::getenv("NINFER_DEBUG_SAMPLE") != nullptr) {
+        std::fprintf(stderr, "[mixer] norm=(%d,%d,%d) down=(%d,%d) up=(%d,%d)\n",
+                     model.final_mixer.norm.ne[0], model.final_mixer.norm.ne[1],
+                     model.final_mixer.norm.ne[2], model.final_mixer.input_mix_down.n,
+                     model.final_mixer.input_mix_down.k, model.final_mixer.input_mix_up.n,
+                     model.final_mixer.input_mix_up.k);
     }
     flash_next_hyper_mix(last_hidden, model.final_mixer, round_ws.single_token_hyper_scratch,
                          final_hidden, stream);

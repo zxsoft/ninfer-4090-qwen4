@@ -20,7 +20,7 @@ namespace {
 constexpr int kHidden      = geometry::kHidden;
 constexpr int kStreams     = 4;
 constexpr int kConcat      = kHidden * kStreams; // 10,240
-constexpr int kLowRank     = 320;
+constexpr int kLowRank     = geometry::kHcLowRank;
 constexpr int kNormThreads = 256;
 
 // The fused decode kernel recomputes the group-norm statistics with the legacy norm
