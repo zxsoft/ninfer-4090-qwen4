@@ -1219,3 +1219,27 @@ kProjected = 16'384  → geometry::kGdnQkvZ                        (12'288)
 用 `CUDA_LAUNCH_BLOCKING=1` 已定位到 `gdn_kernels.cu:139` 之前那次修复；
 第二次的报错点仍在 `expert_staging.cpp:2190`，需要在它之前的那批 launch 里
 继续用同样方法逐一定位（重点：expert 的 gate_up/down 的行列步长）。
+
+## 第 171 轮：崩溃点仍是 conv 内核（gdn_kernels.cu:139）
+
+用 `CUDA_LAUNCH_BLOCKING=1` 复现，报错落在
+`gdn_kernels.cu:139`（`conv_split_kernel` 之后的 `cudaGetLastError`）。
+
+即出错的就是 `conv_split_kernel`。
+
+已核对该内核的全部访问，在 Qwen4 几何下都应合法：
+
+| 访问 | 索引上界 | 缓冲区 | 结论 |
+|---|---|---|---|
+| `states[src*8192*3 + ch]` | 8192*3*slots | (8192,3,slots) ✅ | 合法 |
+| `projected[batch*12288 + ch]` | 12288*tokens | (12288,tokens) ✅ | 合法 |
+| `convolution[3*8192 + ch]` | 4*8192 | (4,8192) ✅ | 合法 |
+| `query[batch*2048 + ch]`（ch<2048） | ... | (2048,tokens) ✅ | 合法 |
+| `key`（2048≤ch<4096）/ `value`（ch≥4096） | ... | ✅ | 合法 |
+
+**因此越界只能来自 `source_slots` / `destination_slots` 里的值**
+（第 2 个解码轮次若 slot 数组未更新，会读到陈旧或非法槽位导致
+`states[source*8192*3 + ...]` 越界）。
+
+下一步：在 decode 分支打印 `source_slots` / `destination_slots` 的**实际值**
+（不是指针），确认第 2 轮起是否越界。
