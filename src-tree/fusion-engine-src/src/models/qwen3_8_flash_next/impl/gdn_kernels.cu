@@ -13,13 +13,13 @@
 namespace ninfer::models::qwen3_8_flash_next::detail {
 namespace {
 
-constexpr int kQkRows       = 2'048;
-constexpr int kValueRows    = 6'144;
+constexpr int kQkRows = geometry::kGdnKeyDim * geometry::kGdnKeyHeads;  // 2048
+constexpr int kValueRows = geometry::kGdnValueHeads * geometry::kGdnValueDim;  // 4096
 // Channels of the fused q|k|v conv input. This was pinned to Flash-Next's 10'240, so on Qwen4
 // (8'192) the conv kernel ran 2'048 channels past every buffer and left scattered NaNs in the
 // query/key/value planes it also fills.
 constexpr int kConvChannels = geometry::kConcat;
-constexpr int kProjected    = 16'384;
+constexpr int kProjected = geometry::kGdnQkvZ;  // Qwen4: 12'288
 
 __global__ void conv_split_kernel(
     const __nv_bfloat16* __restrict__ projected, const __nv_bfloat16* __restrict__ convolution,
