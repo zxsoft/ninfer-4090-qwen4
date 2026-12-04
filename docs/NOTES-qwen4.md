@@ -1412,3 +1412,28 @@ stream_offset = stream*kHidden、in_stream = hidden + token*kConcat + stream_off
 1. `repeat_embedding_to_hyper_streams` 之后（应覆盖全部 kConcat×batch）
 2. 第 1 层 PLE 注入之后
 看哪一步之后缓冲仍有未初始化区域。
+
+## 第 185 轮：padding 修复后 group_norm_prefill 的未初始化读仍在
+
+再跑 initcheck，`group_norm_prefill_kernel` 的 64 处未初始化读**依旧存在**，
+说明它读的不是那次填充的工作区（该 kernel 的 `hidden` 参数是 mixer 的输入，
+即 40 层之后 `round_ws.hyper_hidden`，与 hyper 工作区无关）。
+
+64 这个数字恰好等于该 kernel 每个 stream 的线程数（256/4），
+更像**某个 stream 的整段输入从未被写过**，或读的 `norm` 权重某段为未初始化。
+
+### 留给后续的最小验证
+
+在 `flash_next_hyper_mix` 入口按 stream 统计 `hidden` 的「未被写过」情况
+（可用 initcheck 的地址区间反推），或者直接在 40 层循环结束后
+把 `hyper_hidden` 全量 D2H 检查是否有 NaN/脏值。
+
+### 全局状态（第 185 轮）
+
+- 分支 `feat/qwen4-moe` 干净，可从干净检出构建
+- 容器 `~/models/qwen4-self.ninfer`（1026 对象 / 36.3 GB）
+- `qwen4.service` / `qwen.service` 保持 inactive
+- 前向数值正确，单 token 能输出可读词（中/英/越/法）
+- memcheck 0 错误；initcheck 已修 2 处，仍有 1 处（group_norm_prefill）
+- 多轮解码仍在 expert_staging.cpp:2190 崩溃
+- **目标未完成**：无可读的多 token 输出、无 tok/s
