@@ -133,6 +133,24 @@ HyperMixerPlan bind_mixer(Binder& binder, const std::string& prefix,
     };
 }
 
+// Bind a tensor in the numeric format the artifact declares for it, falling back to BF16 when the
+// object is absent or is not a tensor. Mainline containers are mixed-precision (bf16 / fp8 / nvfp4
+// in one artifact), so a hard-coded format per parameter cannot work.
+artifact::ObjectHandle bind_declared_or_bf16(Binder& binder, std::string_view name,
+                                             std::initializer_list<std::uint64_t> shape,
+                                             bool mapped) {
+    NumericFormat format = NumericFormat::BF16;
+    StorageLayout layout = kBf16Layout;
+    if (const auto* descriptor = binder.find(std::string(name))) {
+        if (const auto* tensor = std::get_if<port::TensorDescriptor>(descriptor)) {
+            format = tensor->format;
+            layout = tensor->layout;
+        }
+    }
+    return mapped ? bind_mapped(binder, name, format, layout, shape)
+                  : bind_device(binder, name, format, layout, shape);
+}
+
 artifact::ObjectHandle bind_optional_host(Binder& binder, std::string_view name,
                                           NumericFormat format, StorageLayout layout,
                                           std::initializer_list<std::uint64_t> shape, bool enabled) {
@@ -426,11 +444,11 @@ ArtifactLoadPlan bind_artifact(Binder& binder, LoadFeatures features) {    Artif
     }
 
     plan.ple         = bind_ple(binder);
-    plan.output_head = features.quantize_output_head_fp8
-                           ? bind_mapped(binder, "text/output_head", NumericFormat::BF16,
-                                         kBf16Layout, {248'320, 2'560})
-                           : bind_device(binder, "text/output_head", NumericFormat::BF16,
-                                         kBf16Layout, {248'320, 2'560});
+    // Mainline containers store the head in whatever numeric format their recipe chose (this one is
+    // mixed-precision), so bind the format the artifact declares instead of assuming BF16.
+    plan.output_head = bind_declared_or_bf16(binder, "text/output_head",
+                                             {248'320, geometry::kHidden},
+                                             features.quantize_output_head_fp8);
     plan.final_mixer    = bind_mixer(binder, "text/hyper_connection/");
     plan.mtp            = bind_mtp(binder, features.mtp);
     plan.vision         = bind_vision(binder, features.vision);
