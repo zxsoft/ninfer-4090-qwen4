@@ -1071,3 +1071,23 @@ decode 路径与 prefill 在**同一层、同一权重、同一状态**下的唯
 下一步建议：在 `flash_next_gdn_decode` 内部按阶段打印中间张量的 bad 计数
 （conv_out → q/k/v → g/beta → 递推输出 → output 投影），这是唯一还没做的
 直接观测。
+
+## 第 163 轮：阶段探针未能落在 decode 函数内，已回退
+
+尝试在 `flash_next_gdn_decode` 的 output 投影前插入分阶段探针
+（conv_out / q / k / v / gated / out 的 bad 计数），但运行后**没有任何输出**，
+说明锚点 `ops::linear(scratch.gated_output, weights.output, ...)` 那句
+也位于 **prefill** 函数体内（decode 的投影调用形态不同）。
+
+已把 `gdn.cpp` 回退，工作区干净，`ninfer` 构建通过。
+
+### 教训
+
+这是本任务第 6 次因"锚点文本在多个函数中重复"而把探针插错位置。
+可靠做法：先用 `setarch -R` + `addr2line` 确定要探的函数/行号，
+或者用 `sed -n 'A,Bp'` 明确函数边界后再插入。
+
+### 未完成项
+
+decode 第 38 层 GDN 的 NaN 仍未定位；在 `flash_next_gdn_decode` 内部
+做分阶段观测仍是首选下一步（这次要先确认函数边界）。
