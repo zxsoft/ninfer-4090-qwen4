@@ -166,6 +166,11 @@ void ProgramImpl::sample_tokens(const Tensor& logits,
         std::fprintf(stderr, "[sample] rows=%d B=%d lo=%.4f hi=%.4f bad=%zu finite=%zu\n",
                      logits.ne[0], logits.ne[1], lo, hi, bad, finite);
     }
+    // NOTE: the sampler is told the PUBLIC domain (248'077) while `logits` has 248'320 rows. The
+    // workspace is sized for the larger row count (program.cpp, sampling_workspace_), which removes
+    // the earlier out-of-bounds write; passing the row count here instead makes the sampler walk
+    // past its own layout and faults again. The remaining symptom with this arrangement is that the
+    // decode rounds return token id -1 even though both rounds' logits are finite.
     ops::sample(logits, out_tensor, kSemanticTokenDomain,
                 static_cast<const ops::SamplingConfig*>(device_sampling_configs_.p), pos_tensor,
                 ops::kSamplePurposeDecode, sampling_workspace_, device_.stream);
