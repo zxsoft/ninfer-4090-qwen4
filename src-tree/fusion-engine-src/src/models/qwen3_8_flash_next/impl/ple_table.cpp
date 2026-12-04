@@ -110,7 +110,7 @@ void dequantize_ple_row(const PleShardView& shard, std::uint64_t row, std::span<
 
 void gather_ple_rows(const PleTableView& table, std::span<const std::int64_t, 16> global_rows,
                      std::span<float> output) {
-    constexpr std::size_t kOutputWidth = 16 * kPleRowWidth;
+    const std::size_t kOutputWidth = 16 * static_cast<std::size_t>(geometry::kPleWidth);
     if (output.size() != kOutputWidth) {
         throw std::invalid_argument("PLE gather output must contain 2560 values");
     }
@@ -124,7 +124,7 @@ void gather_ple_rows(const PleTableView& table, std::span<const std::int64_t, 16
 
 void gather_ple_rows_bf16(const PleTableView& table, std::span<const std::int64_t, 16> global_rows,
                           std::span<std::uint16_t> output) {
-    constexpr std::size_t kOutputWidth = 16 * kPleRowWidth;
+    const std::size_t kOutputWidth = 16 * static_cast<std::size_t>(geometry::kPleWidth);
     if (output.size() != kOutputWidth) {
         throw std::invalid_argument("PLE BF16 gather output must contain 2560 values");
     }
@@ -260,7 +260,7 @@ void gather_ple_rows_compressed_direct(const PleTableView& table, const PleDirec
 void gather_ple_rows_bf16_direct(const PleTableView& table, const PleDirectReadIo& io,
                                  std::span<const std::int64_t, 16> global_rows,
                                  std::span<std::uint16_t> output) {
-    constexpr std::size_t kOutputWidth = 16 * kPleRowWidth;
+    const std::size_t kOutputWidth = 16 * static_cast<std::size_t>(geometry::kPleWidth);
     if (output.size() != kOutputWidth) {
         throw std::invalid_argument("PLE BF16 gather output must contain 2560 values");
     }
