@@ -375,3 +375,35 @@ index 反查出来的），`qwen4.py` 基本是把它翻译成 Python。
 2. 依映射表写 `tools/convert/qwen4.py`（先支持 text 塔，vision 可后置）
 3. 加 `qwen4_35b_a3b` recipe（全 BF16，先跑通）
 4. `python3 -m tools.convert --recipe qwen4_35b_a3b` 产出容器并加载
+
+## 2026-12-05（目标轮 10）：转换器是配置驱动的，Qwen4 可能只需加一条架构映射
+
+读了 `qwen3_5.py` 的构造逻辑，之前的"要写 1000 行 qwen4.py"估计**过于悲观**：
+
+- `text_prefix` 自动判定：有 `text_config` 时用 `model.language_model.`，否则 `model.`
+  —— Qwen4 的 HF 名字正好是 `model.language_model.embed_tokens.weight`，天然匹配
+- 形状从 config 取（`h = config["hidden_size"]` 等），40 层/2048 会自动生效
+- 顶层参数直接 `builder.add("text/token_embedding", base, text_prefix + "embed_tokens.weight", (r, h))`
+
+所以真正的差异集中在**源名映射**（Qwen4 用 `linear_attn.*` / `self_attn.*`，
+而 qwen3_5 假设的是它自己的命名）和少数 Qwen4 独有张量（`hyper_connection_mixer.hc_norm`）。
+
+已加：`_TEXT_ARCHITECTURES` 增加 `Qwen4MoeForCausalLM` / `Qwen4MoeForConditionalGeneration`。
+
+### 新发现的阻塞：转换器需要 torch
+
+```
+python3 -m tools.convert --help
+  → ModuleNotFoundError: No module named 'torch'
+```
+
+下一轮先装 torch（`pip install torch --index-url .../cu128`，约 2.5 GB），
+再决定源权重从哪来：
+
+| 方案 | 代价 | 说明 |
+|---|---|---|
+| 从 HF 拉 bf16 safetensors | ~70 GB 下载 | 干净，但慢 |
+| 用已有的 GGUF 反解 | 不行 | 转换器读 safetensors，不读 GGUF |
+| 用容器里的 weight 对象 | 不行 | 那是已经量化过的，反解回 bf16 有损 |
+
+磁盘现有 210 GB 空闲，70 GB 源 + 33 GB 产物可共存，但要注意清理。

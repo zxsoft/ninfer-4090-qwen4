@@ -22,6 +22,9 @@ _TEXT_ARCHITECTURES = {
     "Qwen3_5ForConditionalGeneration": False,
     "Qwen3_5MoeForCausalLM": True,
     "Qwen3_5MoeForConditionalGeneration": True,
+    # Qwen4-35B-A3B mainline: same MoE mathematics, different geometry and source names.
+    "Qwen4MoeForCausalLM": True,
+    "Qwen4MoeForConditionalGeneration": True,
 }
 
 
