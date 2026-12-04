@@ -138,8 +138,11 @@ FlashNextTextExecutor::FlashNextTextExecutor(const TextModelView& model,
       use_cuda_graph_(allocation.plan().config.use_cuda_graph),
       sampling_workspace_(std::max<std::size_t>(
           256,
+          // Size by the LOGITS row count (248'320), not the public semantic domain (248'077):
+          // the two differ by the reserved ids and the decode sampler walks all rows, so the
+          // smaller number left it writing past its workspace.
           ops::sampling_workspace_capacity_bytes(
-              248'077, 1,
+              248'320, 1,
               static_cast<std::int32_t>(std::max(
                   allocation.plan().config.max_concurrency,
                   allocation.plan().config.speculative_draft_tokens > 0
