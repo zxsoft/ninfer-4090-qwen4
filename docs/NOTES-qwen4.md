@@ -921,3 +921,29 @@ value 区域读取 —— 数值错但不是 NaN，需实测确认。
 下一步：在 decode 的 GDN 里分别打印
 query/key/value 三个张量的 bad 计数与范围，确认哪一个先变成 NaN。
 这能直接判断是"偏移错"还是"别的环节"。
+
+## 第 158 轮：纠正上一轮的判断
+
+上轮怀疑 `gdn.cpp:246` 用 `kQsaQkv` 作为 key 的列偏移是错的。本轮核对发现：
+
+- `gdn.cpp:186` 起的 `flash_next_gdn_prefill_chunk` 包含第 238–250 行的
+  `extract_bf16_columns` 调用；
+- 也就是说这些偏移属于 **prefill 路径**，而 prefill 在全 40 层（含第 38 层）
+  都是正确的。
+
+结论：**这些偏移是自洽的**，上一轮的怀疑不成立。
+Qwen4 的 `kGdnInQkv = 2*kGdnKeyHeads*kGdnKeyDim + kGdnValueHeads*kGdnValueDim
+= 4096 + 4096 = 8192`，其中 q+k 合计 4096，因此 key 的起点 4096 与 value 的
+起点 4096 的对应关系与 prefill 实测一致，不应改。
+
+### 剩余真正未解的问题
+
+decode 路径（`flash_next_gdn_decode`）第 38 层（gdn_idx=29）输出 NaN，
+而其权重、状态形状、slot、输入都已验证正常。**尚未确定根因。**
+
+建议后续从这两点入手（按性价比排序）：
+1. 在 `flash_next_gdn_decode` 内部按阶段打印（conv → q/k/v → controls →
+   recurrence → output），定位第一处 NaN —— 与 prefill 的同阶段对照；
+2. 若 1 无果，考虑 **绕过** decode 路径：用 prefill 分块（每次 1 token）
+   逐 token 解码。prefill 已验证全 40 层正确，虽慢但能立刻得到可读 token
+   与 tok/s 数据，先达成目标的可验收部分。
