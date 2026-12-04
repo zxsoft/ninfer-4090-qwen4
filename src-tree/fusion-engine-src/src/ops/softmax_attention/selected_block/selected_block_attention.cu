@@ -1,4 +1,7 @@
 #include "ninfer/ops/selected_block_attention.h"
+#include "models/qwen3_8_flash_next/impl/geometry.h"
+
+namespace selected_block_geometry = ninfer::models::qwen3_8_flash_next::detail::geometry;
 #include "core/device.h"
 #include "ops/common/mma.cuh"
 #include "ops/common/rowsplit_mma.cuh"
@@ -161,13 +164,14 @@ void selected_block_attention(const Tensor& query, const Tensor& positions,
     const int pages = cache.keys.ne[3];
     const int logical = cache.block_tables.ne[0];
     const int rows = cache.block_tables.ne[1];
-    if (!exact(query, DType::BF16, 256, 24, batch) ||
-        !exact(output, DType::BF16, 256, 24, batch) || !exact(positions, DType::I32, batch) ||
+    if (!exact(query, DType::BF16, selected_block_geometry::kHeadDim, selected_block_geometry::kQsaHeads, batch) ||
+        !exact(output, DType::BF16, selected_block_geometry::kHeadDim, selected_block_geometry::kQsaHeads, batch) ||
+        !exact(positions, DType::I32, batch) ||
         !exact(table_rows, DType::I32, batch) || !exact(selections, DType::I32, 512, batch) ||
         !exact(counts, DType::I32, batch) || (type != DType::BF16 && type != DType::FP8_E4M3FN) ||
         pages <= 0 || logical <= 0 || rows <= 0 ||
-        !exact(cache.keys, type, 256, 64, 2, pages) ||
-        !exact(cache.values, type, 256, 64, 2, pages) ||
+        !exact(cache.keys, type, selected_block_geometry::kHeadDim, 64, selected_block_geometry::kQsaKvHeads, pages) ||
+        !exact(cache.values, type, selected_block_geometry::kHeadDim, 64, selected_block_geometry::kQsaKvHeads, pages) ||
         !exact(cache.block_tables, DType::I32, logical, rows) || stream == nullptr) {
         throw std::invalid_argument("selected_block_attention: invalid tensor profile");
     }
@@ -204,8 +208,8 @@ void selected_block_attention(const Tensor& query, const Tensor& positions,
         !exact(output, DType::BF16, 256, 24, tokens) || !exact(positions, DType::I32, tokens) ||
         !exact(selections, DType::I32, 512, tokens) || !exact(counts, DType::I32, tokens) ||
         (type != DType::BF16 && type != DType::FP8_E4M3FN) || pages <= 0 || logical <= 0 ||
-        !exact(cache.keys, type, 256, 64, 2, pages) ||
-        !exact(cache.values, type, 256, 64, 2, pages) ||
+        !exact(cache.keys, type, selected_block_geometry::kHeadDim, 64, selected_block_geometry::kQsaKvHeads, pages) ||
+        !exact(cache.values, type, selected_block_geometry::kHeadDim, 64, selected_block_geometry::kQsaKvHeads, pages) ||
         !exact(cache.block_tables, DType::I32, logical, rows) || stream == nullptr) {
         throw std::invalid_argument("selected_block_attention: invalid shared-row tensor profile");
     }

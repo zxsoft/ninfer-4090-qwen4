@@ -618,8 +618,9 @@ AttentionWeights load_attention(const AttentionPlan& plan,
         .indexer_query_norm   = bf16_tensor(backing, plan.indexer_query_norm, {geometry::kIndexerHeadDim}),
         .key_norm             = bf16_tensor(backing, plan.key_norm, {256}),
         .query_norm           = bf16_tensor(backing, plan.query_norm, {256}),
-        .query_gate_key_value = fp8_weight(backing, plan.query_gate_key_value, 13'312, 2'560),
-        .output               = fp8_weight(backing, plan.output, 2'560, 6'144),
+        .query_gate_key_value = fp8_weight(backing, plan.query_gate_key_value, geometry::kQsaQkvFused,
+                                     geometry::kHidden),
+        .output               = fp8_weight(backing, plan.output, geometry::kHidden, geometry::kQsaOut),
     };
 }
 
@@ -743,8 +744,9 @@ AttentionWeights load_mtp_attention(const AttentionPlan& plan,
         .indexer_query_norm   = bf16_tensor(backing, plan.indexer_query_norm, {geometry::kIndexerHeadDim}),
         .key_norm             = bf16_tensor(backing, plan.key_norm, {256}),
         .query_norm           = bf16_tensor(backing, plan.query_norm, {256}),
-        .query_gate_key_value = bf16_weight(backing, plan.query_gate_key_value, 13'312, 2'560),
-        .output               = bf16_weight(backing, plan.output, 2'560, 6'144),
+        .query_gate_key_value = bf16_weight(backing, plan.query_gate_key_value, geometry::kQsaQkvFused,
+                                      geometry::kHidden),
+        .output               = bf16_weight(backing, plan.output, geometry::kHidden, geometry::kQsaOut),
     };
 }
 
