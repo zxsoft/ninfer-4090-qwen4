@@ -147,6 +147,15 @@ def qwen4_35b_a3b(model, recipe, sources):
     if "num_experts" not in model.config:
         raise ValueError("this official recipe requires Qwen4 MoE mathematics")
     _optional(model, recipe)
+    for name in model.parameters:
+        if "/ple/embedding/shards/" in name:
+            recipe.assign(name, format="u4z8g16_f16", layout="packed_u4_g16_v1",
+                          method=import_encoded)
+        elif name.startswith("text/layers/1/ple/"):
+            _assign(recipe, name,
+                    "int64" if name.endswith(("layer_multipliers", "ngram_head_offsets",
+                                              "ngram_head_vocab_sizes")) else "bf16",
+                    method=cast_direct)
     # The engine binds these two full-vocabulary matrices in BF16; keep them unquantized so the
     # artifact's declared format matches what the target asks for.
     _assign(recipe, "text/token_embedding", "bf16", method=cast_direct)

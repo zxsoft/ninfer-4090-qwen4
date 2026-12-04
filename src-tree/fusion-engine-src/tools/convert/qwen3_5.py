@@ -452,6 +452,7 @@ class _Builder:
         rows=None,
         transpose=None,
         concat_names=None,
+        encoder=None,
     ):
         shape = tuple(shape)
         original = shape if source_shape is None else tuple(source_shape)
@@ -504,6 +505,11 @@ class _Builder:
 
                 return LogicalSource((total_rows, width),
                                      f"{name}:concat", read_values)
+
+            if encoder is not None:
+                # Row encoder such as the PLE table's packed-u4-g16-v1.
+                ref = tensor_source(selected, selected_name, original)
+                return encoder(ref, shape)
 
             if transpose is not None:
                 if format is not None:
@@ -603,6 +609,34 @@ class _Builder:
         self.group(*roles)
         self.group(*roles[:2])
         self.group(*roles[2:])
+
+    def ple(self, store, config, text_prefix):
+        """Qwen4 PLE (engram): six dense tensors, three index tensors and 128 u4-g16 shards."""
+        from .ple_codec import make_ple_source
+
+        h = config["hidden_size"]
+        concat = 4 * h
+        taps = 4
+        p = "text/layers/1/ple/"
+        sp = text_prefix + "layers.1.ple."
+        self.add(p + "convolution", store, sp + "conv1d.weight", (taps, concat),
+                 source_shape=(concat, 1, taps), transpose=(2, 0, 1))
+        self.add(p + "key_projection", store, sp + "key_proj.weight", (concat, h))
+        for role, field in (("conv_norm", "norm_conv"), ("key_norm", "norm_key"),
+                            ("query_norm", "norm_query")):
+            self.add(p + role, store, sp + field + ".weight", (concat,))
+        self.add(p + "value_projection", store, sp + "value_proj.weight", (h, h))
+        for role, field, count in (
+            ("embedding/layer_multipliers", "ple_embedding.layer_multipliers", 3),
+            ("embedding/ngram_head_offsets", "ple_embedding.ngram_heads_offsets", 16),
+            ("embedding/ngram_head_vocab_sizes", "ple_embedding.ngram_heads_vocab_sizes", 16),
+        ):
+            self.add(p + role, store, sp + field, (count,), direct="int64")
+        rows, width = 1_250_028, h // 16
+        for shard in range(128):
+            self.add(p + f"embedding/shards/{shard}", store,
+                     sp + f"ple_embedding.ngram_embedding.shard_{shard}.weight",
+                     (rows, width), encoder=make_ple_source)
 
     def gdn_fused(self, prefix, source_prefix, store, config):
         """Qwen4 GDN: the binder addresses seven fused parameters, the checkpoint stores them split."""
@@ -1160,6 +1194,7 @@ def build_model(
         builder.add("text/hyper_connection/input_mix/up", base,
                     text_prefix + "hyper_connection_mixer.input_mix_weight_up.weight",
                     (concat, lowrank))
+        builder.ple(base, config, text_prefix)
     else:
         builder.add("text/final_norm", base, text_prefix + "norm.weight", (h,))
     for i, kind in enumerate(config["layer_types"]):

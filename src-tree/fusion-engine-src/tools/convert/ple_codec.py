@@ -77,3 +77,41 @@ def self_test(seed: int = 0) -> None:
 if __name__ == "__main__":
     self_test()
     print("packed-u4-g16-v1 encoder self-test passed")
+
+def encode_rows(matrix):
+    """Return (codes uint8 [rows, width//2], scales fp16 [rows, width//16], hex layout tag)."""
+    import numpy as np
+
+    if hasattr(matrix, "detach"):
+        matrix = matrix.detach().float().cpu().numpy()
+    rows, width = matrix.shape
+    assert width % 16 == 0
+    groups = width // 16
+    grouped = matrix.reshape(rows, groups, 16)
+    max_abs = np.abs(grouped).max(axis=2, keepdims=True)
+    scale = np.where(max_abs > 0, max_abs / 7.0, 1.0).astype(np.float16)
+    scale_f32 = scale.astype(np.float32).reshape(rows, groups, 1)
+    code = np.clip(np.rint(grouped / scale_f32) + 8.0, 0, 15).astype(np.uint8).reshape(rows, width)
+    packed = (code[:, 0::2] & 0x0F) | ((code[:, 1::2] & 0x0F) << 4)
+    return packed, scale.reshape(rows, groups)
+
+
+def make_ple_source(ref, shape):
+    """Wrap a logical source so the row encoder yields packed-u4-g16-v1 codes and scales."""
+    from .sources.logical import EncodedRows, LogicalSource
+
+    rows, width = shape
+
+    def read_encoded(begin, end):
+        matrix = ref.values(begin * width, end * width).reshape(end - begin, width).float()
+        codes, scales = encode_rows(matrix)
+        import torch
+
+        return EncodedRows(
+            "u4z8g16_f16",
+            torch.from_numpy(codes),
+            torch.from_numpy(scales).view(torch.float16),
+            None,
+        )
+
+    return LogicalSource((rows, width), f"{ref.label}:ple", ref.read_values, read_encoded)
