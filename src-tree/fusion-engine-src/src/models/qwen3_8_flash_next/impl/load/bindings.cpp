@@ -1,4 +1,5 @@
 #include "models/qwen3_8_flash_next/impl/load/bindings.h"
+#include "models/qwen3_8_flash_next/impl/geometry.h"
 #include "models/qwen3_8_flash_next/impl/expert_bank.h"
 #include "models/qwen3_8_flash_next/impl/ple_index.h"
 
@@ -207,13 +208,17 @@ MoePlan bind_moe(Binder& binder, const std::string& prefix, NumericFormat expert
     };
     const bool experts_gguf = is_gguf(gate_up_format);
     return {
-        .router             = bf16("router", {512, 2'560}),
-        .shared_down        = bf16("shared_expert/down", {2'560, 640}),
-        .shared_gate        = bf16("shared_expert/gate", {640, 2'560}),
-        .shared_up          = bf16("shared_expert/up", {640, 2'560}),
-        .shared_gate_weight = bf16("shared_expert_gate", {1, 2'560}),
-        .expert_gate_up     = bind_expert("experts/gate_up", {512, 1'280, 2'560}, gate_up_format),
-        .expert_down        = bind_expert("experts/down", {512, 2'560, 640}, down_format),
+        .router             = bf16("router", {geometry::kExperts, geometry::kHidden}),
+        .shared_down        = bf16("shared_expert/down", {geometry::kHidden, geometry::kSharedInter}),
+        .shared_gate        = bf16("shared_expert/gate", {geometry::kSharedInter, geometry::kHidden}),
+        .shared_up          = bf16("shared_expert/up", {geometry::kSharedInter, geometry::kHidden}),
+        .shared_gate_weight = bf16("shared_expert_gate", {1, geometry::kHidden}),
+        .expert_gate_up     = bind_expert("experts/gate_up",
+                                          {geometry::kExperts, geometry::kExpertGateUp, geometry::kHidden},
+                                          gate_up_format),
+        .expert_down        = bind_expert("experts/down",
+                                          {geometry::kExperts, geometry::kHidden, geometry::kMoeInter},
+                                          down_format),
         .experts_nvfp4      = !experts_gguf && (expert_format == NumericFormat::NVFP4),
         .experts_on_host    = retain_experts_on_host,
         .experts_gguf       = experts_gguf,
