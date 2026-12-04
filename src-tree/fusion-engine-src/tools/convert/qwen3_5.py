@@ -658,6 +658,40 @@ class _Builder:
             inputs=(prefix + "ffn_input",),
         )
         self.group(p + "router", p + shared_score)
+        if getattr(self, "fused_experts", False):
+            # The Flash-Next binder addresses the routed experts as two batched tensors
+            # ({e, 2*ir, h} and {e, h, ir}), not one parameter per expert.
+            self.add(
+                p + "experts/gate_up",
+                store,
+                sp + "experts.gate_up_proj",
+                (e, 2 * ir, h),
+                inputs=(prefix + "ffn_input",),
+            )
+            self.add(
+                p + "experts/down",
+                store,
+                sp + "experts.down_proj",
+                (e, h, ir),
+                inputs=(p + "experts/product",),
+            )
+            # The shared expert is not part of the routed bank; it stays one parameter per role.
+            for role in ("gate", "up"):
+                self.add(
+                    p + shared_dir + role,
+                    store,
+                    sp + "shared_expert." + role + "_proj.weight",
+                    (shared, h),
+                    inputs=(prefix + "ffn_input",),
+                )
+            self.add(
+                p + shared_dir + "down",
+                store,
+                sp + "shared_expert.down_proj.weight",
+                (h, shared),
+                inputs=(p + shared_dir + "product",),
+            )
+            return
         gate_up, downs = [], []
         for expert in range(e):
             ep = p + f"experts/{expert}/"
@@ -726,6 +760,7 @@ class _Builder:
             self.moe_dir = "mlp/"
             self.shared_dir = "shared_expert/"
             self.shared_score_name = "shared_expert_gate"
+            self.fused_experts = True
             if "num_experts" in config:
                 self.moe(prefix, source_prefix, store, config)
             else:
