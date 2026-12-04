@@ -349,3 +349,29 @@ model.language_model.hyper_connection_mixer.hc_norm.weight
    `docs/NOTES-qwen4.md` 里那张 HF→binder 映射表写，格式用 BF16（先跑通再谈量化）。
 2. 用 `python3 -m tools.convert --recipe qwen4_35b_a3b` 产出容器。
 3. 用 Qwen4 几何的引擎加载，跑生成。
+
+## 2026-12-05（目标轮 9）：recipe 只是格式表，真正缺的是"架构描述模块"
+
+拆开 `tools/convert/` 的分层后，工作量重新估算了：
+
+| 层 | 文件 | 行数 | 作用 | Qwen4 需要写吗 |
+|---|---|---:|---|---|
+| 模型容器 | `model.py` | 57 | `Model.add(Parameter(...))` 通用容器 | 否，通用 |
+| **架构描述** | `qwen3_5.py` | **1002** | **HF 张量名 → 参数名/形状/布局的映射** | **是，主要工作量** |
+| 配方 | `official_recipes.py` | ~400 | 给每个参数选量化格式 | 是，但很薄（约 40 行） |
+| 容器写出 | `pipeline.py` / `recipe.py` | 547 | 落盘、对齐、分片 | 否，通用 |
+
+**结论：`qwen4_35b_a3b` recipe 本身只要几十行，但它依赖一个 `qwen4.py` 架构描述**
+（对标 `qwen3_5.py` 的 1002 行），负责把 HF 的
+`model.language_model.layers.N.linear_attn.in_proj_qkv.weight` 这类名字
+翻译成 binder 要的 `text/layers/N/gdn/query_key_value_z`，并给出形状与布局。
+
+好消息是**映射表已经在 `docs/NOTES-qwen4.md` 里逐条核对过**（轮 1 从 safetensors
+index 反查出来的），`qwen4.py` 基本是把它翻译成 Python。
+
+### 下一轮计划
+
+1. 读 `qwen3_5.py` 的 `Parameter(...)` 调用结构（约 30 个字段的使用方式）
+2. 依映射表写 `tools/convert/qwen4.py`（先支持 text 塔，vision 可后置）
+3. 加 `qwen4_35b_a3b` recipe（全 BF16，先跑通）
+4. `python3 -m tools.convert --recipe qwen4_35b_a3b` 产出容器并加载
