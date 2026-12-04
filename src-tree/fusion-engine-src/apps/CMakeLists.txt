@@ -59,3 +59,22 @@ if(WIN32 AND NINFER_DIRECTSTORAGE)
               $<TARGET_FILE_DIR:${app}>)
   endforeach()
 endif()
+
+# [LOCAL-PORT] The port left real archive cycles (libninfer_engine <-> libninfer_model_runtime <-> ]
+# libninfer_model_loading: each defines symbols the others call). GNU ld resolves archives in one
+# pass and does not rescan, while MSVC's linker does, so the Windows build never showed this. A
+# RESCAN link group over every static library in the product link line is exactly "rescan these
+# archives", and it is a no-op for a linker that already rescans. All members are listed so CMake's
+# static-cycle check sees a single node instead of a cycle.
+if(NOT WIN32)
+  set(NINFER_PORT_LINK_GROUP
+      ninfer_engine ninfer_model_runtime ninfer_model_loading ninfer_runtime_support
+      ninfer_ops ninfer_core ninfer_artifact ninfer_text ninfer_xgrammar
+      ninfer_ggml_quants ninfer_media_decode ninfer_media_acquire ninfer_jinja
+      ninfer_calibration ninfer_third_party_spdlog ninfer_product_logging
+      ninfer_product_prompt_input)
+  string(REPLACE ";" "," NINFER_PORT_LINK_GROUP_CSV "${NINFER_PORT_LINK_GROUP}")
+  foreach(app IN ITEMS ninfer ninfer-serve ninfer-perplexity)
+    target_link_libraries(${app} PRIVATE "$<LINK_GROUP:RESCAN,${NINFER_PORT_LINK_GROUP_CSV}>")
+  endforeach()
+endif()

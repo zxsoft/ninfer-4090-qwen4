@@ -101,6 +101,12 @@ Tensor Tensor::view(std::initializer_list<std::int32_t> shape) const {
 
     const auto normalized = normalize_shape(shape);
     if (shape_numel(normalized) != numel()) {
+        if (std::getenv("NINFER_DEBUG_KV") != nullptr) {
+            std::string wanted;
+            for (const auto value : shape) { wanted += std::to_string(value) + ","; }
+            std::fprintf(stderr, "[view] src=(%d,%d,%d,%d) numel=%zu want=(%s)\n", ne[0], ne[1],
+                         ne[2], ne[3], numel(), wanted.c_str());
+        }
         throw std::invalid_argument("view element count mismatch");
     }
 

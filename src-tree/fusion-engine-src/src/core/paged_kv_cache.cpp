@@ -5,6 +5,8 @@
 #include "ninfer/types.h"
 
 #include <algorithm>
+#include <atomic>
+#include <cstdlib>
 #include <cstdio>
 #include <exception>
 #include <limits>
@@ -559,18 +561,51 @@ void DeviceKVPagePool::materialize(DeviceKVPageReservation& reservation,
 DeviceKVPageLease DeviceKVPagePool::materialize_one(DeviceKVPageReservation& reservation,
                                                     const char* tag,
                                                     const std::function<bool(const char*)>& evict) {
+    // 2026-10-22 LOCAL TEST HOOK (local-llm): NINFER_FAULT_INJECT_KV=<n> fails the first n
+    // materializations with a recoverable ContextCacheExhausted so the graceful-degradation path
+    // (single request fails, worker survives, next request cold-starts) can be regression-tested.
+    // Unset/0 keeps production behaviour untouched.
+    if (const char* fault = std::getenv("NINFER_FAULT_INJECT_KV"); fault != nullptr && fault[0] != '\0') {
+        static std::atomic<int> injected{0};
+        const int limit = std::atoi(fault);
+        if (limit > 0 && injected.fetch_add(1) < limit) {
+            throw ContextCacheExhausted(
+                std::string("FAULT INJECTION: simulated KV capacity refusal (tag=") +
+                (tag != nullptr ? tag : "unnamed") + "); request degrades to a cold start");
+        }
+    }
     // C4/S2 (B37): a zero reservation is a consumed LOGICAL permission, not a physical shortage.
     // Under the ring (allow_logical_reservation=true) grow it by exactly one page here, at the
     // real materialization point (never during warmup / missing==0 -- that was C2's hang).
-    if (reservation.belongs_to(*this) && reservation.pages_ == 0 &&
-        spec_.allow_logical_reservation) {
-        resize_reservation(reservation, 1);
-        std::fprintf(stderr,
-                     "[kv-slack2] reservation=0 allow_logical=1 tag=%s decision=grow-one\n",
-                     tag != nullptr ? tag : "unnamed");
+    // 2026-10-22 LOCAL FIX (local-llm): a zero reservation is a CAPACITY condition, not a broken
+    // invariant -- this extends the b37 idea above. Previously any path but the ring threw
+    // std::invalid_argument, which the worker treats as fatal unless --recover-invariant-failures
+    // is on, so a cache-restore that ran out of its page budget killed the whole worker. Book one
+    // extra page when the pool can afford it; otherwise raise the recoverable
+    // ContextCacheExhausted, which the transaction layer already rolls back (fail_transaction),
+    // so the request degrades to a cold start instead of taking the engine down.
+    if (reservation.belongs_to(*this) && reservation.pages_ == 0) {
+        if (spec_.allow_logical_reservation) {
+            resize_reservation(reservation, 1);
+            std::fprintf(stderr,
+                         "[kv-slack2] reservation=0 allow_logical=1 tag=%s decision=grow-one\n",
+                         tag != nullptr ? tag : "unnamed");
+        } else if (can_resize_reservation(reservation, 1U)) {
+            resize_reservation(reservation, 1U);
+            std::fprintf(stderr,
+                         "[kv-slack3] reservation=0 tag=%s decision=grow-one(physical)\n",
+                         tag != nullptr ? tag : "unnamed");
+        } else {
+            throw ContextCacheExhausted(
+                std::string("Paged KV single-page materialization exceeds reservation: tag=") +
+                (tag != nullptr ? tag : "unnamed") +
+                " (pool cannot book one more page; request degrades to a cold start)");
+        }
     }
     if (!reservation.belongs_to(*this) || reservation.pages_ == 0) {
-        throw std::invalid_argument("Paged KV single-page materialization exceeds reservation");
+        throw ContextCacheExhausted(
+            std::string("Paged KV single-page materialization has no usable reservation: tag=") +
+            (tag != nullptr ? tag : "unnamed"));
     }
     // C4 (B37): ask the owner to demote resident pages until the pool has room. Every successful
     // sink call must actually reduce allocated_pages_; a no-progress sink stops immediately (the

@@ -35,3 +35,13 @@ foreach(target ninfer_model_loading ninfer_model_runtime)
     "${CMAKE_CURRENT_LIST_DIR}/qwen3_8_flash_next/export"
     "${CMAKE_CURRENT_LIST_DIR}/qwen3_vision/export")
 endforeach()
+
+# [LOCAL-PORT] cpu_expert_nvfp4.h (reached from qwen3_8_flash_next/impl/expert_staging.cpp) uses
+# SSSE3 intrinsics (_mm_shuffle_epi8). MSVC has SSSE3 at baseline, GCC/Clang do not enable it for
+# plain x86-64, so the one TU that includes that header needs the flag or the build stops there.
+# Scoped to that single file on purpose: no other unit changes codegen.
+if(NOT WIN32)
+  set_source_files_properties(
+    "${CMAKE_CURRENT_LIST_DIR}/qwen3_8_flash_next/impl/expert_staging.cpp"
+    PROPERTIES COMPILE_OPTIONS "-mssse3;-mavx2")
+endif()

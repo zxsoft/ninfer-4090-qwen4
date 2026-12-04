@@ -891,6 +891,17 @@ void ProgramImpl::prepare_materialization(MaterializationTransaction& transactio
             if (source_reservation) {
                 pages.physical_pool().resize_reservation(reservation, missing);
             }
+            // 2026-10-22 LOCAL FIX (local-llm): refuse a restore plan the reservation cannot pay
+            // for BEFORE the loop mutates the pool. The half-restored activation used to escape as
+            // std::invalid_argument from materialize_one and kill the worker; a capacity refusal
+            // here is rolled back by fail_transaction and the request degrades to a cold start.
+            if (!defer && missing != 0 && reservation.valid() &&
+                missing > reservation.pages()) {
+                throw ninfer::ContextCacheExhausted(
+                    std::string("KV restore needs ") + std::to_string(missing) +
+                    " pages but its reservation holds " +
+                    std::to_string(reservation.pages()) + "; degrading to a cold start");
+            }
             // ROUTE 3 (lazy adopt): materialize only what the Device can hold right now, NEWEST pages
             // first -- the ring's window is the recent tail and its mask covers exactly the resident
             // set. Every page left behind keeps its reservation page as this lane's on-demand budget,

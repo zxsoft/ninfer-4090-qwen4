@@ -316,6 +316,11 @@ void print_generation_summary(const ninfer::GenerationResult& result,
 // Default OFF, like every other switch in this tree: unset / empty / "0" all mean off, and the OFF
 // path does nothing but print its own self-attestation line.
 
+// [LOCAL-PORT] PROCESS_POWER_THROTTLING is a Win32 process-information class reached through
+// windows.h, which this TU only sees on Windows. Off Windows there is no equivalent knob, so the
+// verdict says UNSUPPORTED and the exemption is a no-op -- the same self-attestation line is
+// printed, so the log shape does not change with the platform.
+#if defined(_WIN32)
 struct PowerThrottlingState {
     unsigned long version;
     unsigned long control_mask;
@@ -340,6 +345,9 @@ const char* power_throttling_verdict() {
     if ((state.state_mask & kExecutionSpeed) != 0UL) { return "THROTTLED"; }
     return "NO_CONTROL";
 }
+#else
+const char* power_throttling_verdict() { return "UNSUPPORTED"; }
+#endif
 
 bool power_exempt_requested() {
     static const bool requested = [] {
@@ -358,6 +366,7 @@ void apply_power_exemption_if_requested() {
                      power_throttling_verdict());
         return;
     }
+#if defined(_WIN32)
     PowerThrottlingState state{};
     state.version      = kThrottlingVersion;
     state.control_mask = kExecutionSpeed;
@@ -368,6 +377,10 @@ void apply_power_exemption_if_requested() {
                               static_cast<DWORD>(sizeof(state))) != 0;
     std::fprintf(stderr, "flash_next power_exempt=1 set=%s verdict=%s\n", ok ? "SET_OK" : "SET_FAILED",
                  power_throttling_verdict());
+#else
+    std::fprintf(stderr, "flash_next power_exempt=1 set=NOT_SUPPORTED verdict=%s\n",
+                 power_throttling_verdict());
+#endif
 }
 
 } // namespace
