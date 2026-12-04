@@ -668,6 +668,24 @@ void flash_next_text_prefill_chunk(const TextModelView& model, const Tensor& emb
                                          round_ws.block_output, stream);
         }
         emit_state(prefix + "attn_block_output", round_ws.block_output);
+        if (std::getenv("NINFER_DEBUG_SAMPLE") != nullptr && layer < 2) {
+            const std::size_t n = static_cast<std::size_t>(round_ws.block_output.ne[0]) *
+                                  round_ws.block_output.ne[1];
+            std::vector<std::uint16_t> host(n);
+            CUDA_CHECK(cudaMemcpyAsync(host.data(), round_ws.block_output.data,
+                                       n * sizeof(std::uint16_t), cudaMemcpyDeviceToHost, stream));
+            CUDA_CHECK(cudaStreamSynchronize(stream));
+            float lo = 0.0F, hi = 0.0F; std::size_t fin = 0, bad = 0;
+            for (std::size_t i = 0; i < n; ++i) {
+                const std::uint32_t bits = static_cast<std::uint32_t>(host[i]) << 16U;
+                float v = 0.0F; std::memcpy(&v, &bits, sizeof(v));
+                if (!std::isfinite(v)) { ++bad; continue; }
+                if (fin == 0) { lo = hi = v; } else { lo = std::min(lo, v); hi = std::max(hi, v); }
+                ++fin;
+            }
+            std::fprintf(stderr, "[out] %s layer=%zu lo=%.3f hi=%.3f bad=%zu\n", "attn_out", layer, lo,
+                         hi, bad);
+        }
 
         // Attention hyper inject
         flash_next_hyper_inject(round_ws.block_output, round_ws.hyper_scratch.injection,
@@ -689,6 +707,24 @@ void flash_next_text_prefill_chunk(const TextModelView& model, const Tensor& emb
         flash_next_moe(round_ws.block_input, model.layers[layer].moe, round_ws.block_output,
                        workspace, stream);
         emit_state(prefix + "mlp_block_output", round_ws.block_output);
+        if (std::getenv("NINFER_DEBUG_SAMPLE") != nullptr && layer < 2) {
+            const std::size_t n = static_cast<std::size_t>(round_ws.block_output.ne[0]) *
+                                  round_ws.block_output.ne[1];
+            std::vector<std::uint16_t> host(n);
+            CUDA_CHECK(cudaMemcpyAsync(host.data(), round_ws.block_output.data,
+                                       n * sizeof(std::uint16_t), cudaMemcpyDeviceToHost, stream));
+            CUDA_CHECK(cudaStreamSynchronize(stream));
+            float lo = 0.0F, hi = 0.0F; std::size_t fin = 0, bad = 0;
+            for (std::size_t i = 0; i < n; ++i) {
+                const std::uint32_t bits = static_cast<std::uint32_t>(host[i]) << 16U;
+                float v = 0.0F; std::memcpy(&v, &bits, sizeof(v));
+                if (!std::isfinite(v)) { ++bad; continue; }
+                if (fin == 0) { lo = hi = v; } else { lo = std::min(lo, v); hi = std::max(hi, v); }
+                ++fin;
+            }
+            std::fprintf(stderr, "[out] %s layer=%zu lo=%.3f hi=%.3f bad=%zu\n", "mlp_out", layer, lo,
+                         hi, bad);
+        }
 
         // MLP hyper inject
         flash_next_hyper_inject(round_ws.block_output, round_ws.hyper_scratch.injection,
