@@ -596,6 +596,31 @@ void flash_next_text_prefill_chunk(const TextModelView& model, const Tensor& emb
                                  round_ws.hyper_scratch, round_ws.block_input, stream);
         if (std::getenv("NINFER_DEBUG_SAMPLE") != nullptr && layer == 0) {
             const auto rep = [&](const char* label, const Tensor& t) {
+                const std::size_t stride = static_cast<std::size_t>(t.ne[0]);
+                const std::size_t nt = static_cast<std::size_t>(t.ne[1]);
+                std::vector<std::uint16_t> host(stride * nt);
+                CUDA_CHECK(cudaMemcpyAsync(host.data(), t.data, host.size() * sizeof(std::uint16_t),
+                                           cudaMemcpyDeviceToHost, stream));
+                CUDA_CHECK(cudaStreamSynchronize(stream));
+                for (std::size_t tt = 0; tt < nt; ++tt) {
+                    std::size_t bad = 0;
+                    for (std::size_t i = 0; i < stride; ++i) {
+                        const std::uint32_t bits =
+                            static_cast<std::uint32_t>(host[tt * stride + i]) << 16U;
+                        float v = 0.0F; std::memcpy(&v, &bits, sizeof(v));
+                        if (!std::isfinite(v)) { ++bad; }
+                    }
+                    if (bad != 0) {
+                        std::fprintf(stderr, "[prep-dbg] %s token=%zu bad=%zu/%zu\n", label, tt, bad,
+                                     stride);
+                    }
+                }
+            };
+            rep("normalized", round_ws.hyper_scratch.normalized);
+            rep("low_rank", round_ws.hyper_scratch.low_rank);
+        }
+        if (std::getenv("NINFER_DEBUG_SAMPLE") != nullptr && layer == 0) {
+            const auto rep = [&](const char* label, const Tensor& t) {
                 const std::size_t n = static_cast<std::size_t>(t.ne[0]) * t.ne[1];
                 std::vector<std::uint16_t> host(n);
                 CUDA_CHECK(cudaMemcpyAsync(host.data(), t.data, n * sizeof(std::uint16_t),
