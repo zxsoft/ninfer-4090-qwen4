@@ -91,24 +91,44 @@ void flash_next_gdn_decode(const Tensor& input, const GdnWeights& weights,
                            WorkspaceArena& workspace, Tensor& output, cudaStream_t stream,
                            bool aliased_recurrent_scan) {
     const std::int32_t batch = input.ne[1];
-    if (!exact_tensor(input, DType::BF16, 2'560, batch) || batch < 1 || batch > 8 ||
-        !exact_tensor(output, DType::BF16, 2'560, batch) ||
+    // A converted artifact may keep the fused GDN projections in BF16 (they are built by
+    // concatenating several checkpoint tensors, which cannot be row-quantised per source).
+    const auto exact_gdn_weight = [](const Weight& weight, std::int32_t rows, std::int32_t columns) {
+        return exact_bf16_weight(weight, rows, columns) ||
+               exact_fp8_f32_weight(weight, rows, columns);
+    };
+    if (!exact_tensor(input, DType::BF16, geometry::kHidden, batch) || batch < 1 || batch > 8 ||
+        !exact_tensor(output, DType::BF16, geometry::kHidden, batch) ||
         !exact_tensor(source_slots, DType::I32, batch) ||
         !exact_tensor(destination_slots, DType::I32, batch) ||
-        convolution_states.dtype != DType::BF16 || convolution_states.ne[0] != 10'240 ||
+        convolution_states.dtype != DType::BF16 || convolution_states.ne[0] != geometry::kGdnInQkv ||
         convolution_states.ne[1] != 3 || convolution_states.ne[2] <= 0 ||
         convolution_states.ne[3] != 1 || !convolution_states.is_contiguous() ||
         !aligned_to(convolution_states.data, 16) ||
         (ssm_states.dtype != DType::FP32 && ssm_states.dtype != DType::BF16) ||
-        ssm_states.ne[0] != 128 || ssm_states.ne[1] != 128 || ssm_states.ne[2] != 48 ||
+        ssm_states.ne[0] != geometry::kGdnHeadDim || ssm_states.ne[1] != geometry::kGdnHeadDim ||
+        ssm_states.ne[2] != geometry::kGdnValueHeads ||
         ssm_states.ne[3] != convolution_states.ne[2] || !ssm_states.is_contiguous() ||
-        !aligned_to(ssm_states.data, 16) || !exact_tensor(weights.a_log, DType::BF16, 48) ||
-        !exact_tensor(weights.convolution, DType::BF16, 10'240, 4) ||
-        !exact_tensor(weights.dt_bias, DType::BF16, 48) ||
-        !exact_bf16_weight(weights.a_b_projection, 96, 2'560) ||
-        !exact_tensor(weights.norm, DType::BF16, 128) ||
-        !exact_fp8_f32_weight(weights.query_key_value_z, geometry::kGdnQkvZ, geometry::kHidden) ||
-        !exact_fp8_f32_weight(weights.output, geometry::kHidden, geometry::kQsaOut) || stream == nullptr) {
+        !aligned_to(ssm_states.data, 16) || !exact_tensor(weights.a_log, DType::BF16, geometry::kGdnValueHeads) ||
+        !exact_tensor(weights.convolution, DType::BF16, geometry::kGdnInQkv, 4) ||
+        !exact_tensor(weights.dt_bias, DType::BF16, geometry::kGdnValueHeads) ||
+        !exact_bf16_weight(weights.a_b_projection, geometry::kGdnAB, geometry::kHidden) ||
+        !exact_tensor(weights.norm, DType::BF16, geometry::kGdnValueDim) ||
+        !exact_gdn_weight(weights.query_key_value_z, geometry::kGdnQkvZ, geometry::kHidden) ||
+        !exact_gdn_weight(weights.output, geometry::kHidden, geometry::kGdnOut) || stream == nullptr) {
+        if (std::getenv("NINFER_DEBUG_KV") != nullptr) {
+            std::fprintf(stderr,
+                         "[gdn] in=(%d,%d) out=(%d,%d) conv=(%d,%d,%d,%d) ssm=(%d,%d,%d,%d)\n"
+                         "      a_log=%d conv_w=%d,%d ab=%d,%d norm=%d qkvz=%d,%d out=%d,%d\n",
+                         input.ne[0], input.ne[1], output.ne[0], output.ne[1],
+                         convolution_states.ne[0], convolution_states.ne[1],
+                         convolution_states.ne[2], convolution_states.ne[3], ssm_states.ne[0],
+                         ssm_states.ne[1], ssm_states.ne[2], ssm_states.ne[3], weights.a_log.ne[0],
+                         weights.convolution.ne[0], weights.convolution.ne[1],
+                         weights.a_b_projection.n, weights.a_b_projection.k,
+                         weights.norm.ne[0], weights.query_key_value_z.n,
+                         weights.query_key_value_z.k, weights.output.n, weights.output.k);
+        }
         throw std::invalid_argument("Flash-Next GDN received an invalid exact target view");
     }
 

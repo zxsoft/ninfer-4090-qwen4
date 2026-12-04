@@ -75,13 +75,13 @@ bool exact_fp8_f32_weight(const Weight& weight, std::int32_t rows, std::int32_t 
 }
 
 bool exact_output_head(const Weight& weight) {
-    return exact_bf16_weight(weight, 248'320, 2'560) ||
-           exact_fp8_f32_weight(weight, 248'320, 2'560);
+    return exact_bf16_weight(weight, 248'320, geometry::kHidden) ||
+           exact_fp8_f32_weight(weight, 248'320, geometry::kHidden);
 }
 
 bool exact_token_embedding(const Weight& weight) {
-    return exact_bf16_weight(weight, 248'320, 2'560) ||
-           exact_fp8_f32_weight(weight, 248'320, 2'560);
+    return exact_bf16_weight(weight, 248'320, geometry::kHidden) ||
+           exact_fp8_f32_weight(weight, 248'320, geometry::kHidden);
 }
 
 } // namespace
@@ -140,7 +140,7 @@ std::size_t flash_next_text_decode_workspace_capacity_bytes(std::int32_t maximum
         throw std::invalid_argument("Flash-Next text decode received an invalid envelope");
     }
     WorkspaceLayoutBuilder layout;
-    layout.alloc(DType::BF16, {2'560, batch}, 256);
+    layout.alloc(DType::BF16, {geometry::kHidden, batch}, 256);
     (void)allocate_flash_next_text_decode_workspace(layout, batch);
     const std::size_t sort_temp = flash_next_qsa_indexer_sort_temp_bytes(maximum_blocks, batch);
     {
@@ -165,7 +165,7 @@ std::size_t flash_next_text_decode_workspace_capacity_bytes(std::int32_t maximum
     }
     if (mtp) {
         auto scope = layout.scope();
-        (void)layout.alloc(DType::BF16, {2'560, batch}, 256);
+        (void)layout.alloc(DType::BF16, {geometry::kHidden, batch}, 256);
         (void)layout.alloc_bytes(flash_next_mtp_teacher_workspace_capacity_bytes(batch), 256);
     }
     return layout.peak_bytes(256);
@@ -213,7 +213,7 @@ std::size_t flash_next_text_prefill_workspace_capacity_bytes(std::int32_t maximu
     }
     if (mtp) {
         auto scope = layout.scope();
-        (void)layout.alloc(DType::BF16, {2'560, tokens}, 256);
+        (void)layout.alloc(DType::BF16, {geometry::kHidden, tokens}, 256);
         (void)layout.alloc_bytes(flash_next_mtp_teacher_workspace_capacity_bytes(tokens), 256);
     }
     return layout.peak_bytes(256);
@@ -233,16 +233,28 @@ void flash_next_text_decode_core(const TextModelView& model, const Tensor& embed
     const std::int32_t state_slots = state.ple_convolution_states.ne[2];
     if (batch <= 0 || batch > 8 || maximum_blocks <= 0 || maximum_blocks > 65'536 ||
         active_blocks < 0 || active_blocks > maximum_blocks ||
-        !exact_tensor(embedding, DType::BF16, 2'560, batch) ||
+        !exact_tensor(embedding, DType::BF16, geometry::kHidden, batch) ||
         !exact_tensor(token_indices, DType::I32, batch) ||
         !exact_tensor(mrope_positions, DType::I32, batch, 3) ||
         !exact_tensor(table_rows, DType::I32, batch) ||
         !exact_tensor(source_slots, DType::I32, batch) ||
         !exact_tensor(destination_slots, DType::I32, batch) ||
-        !exact_tensor(gathered_ple_embedding, DType::BF16, 2'560, batch) ||
-        !exact_tensor(final_hidden, DType::BF16, 2'560, batch) ||
+        !exact_tensor(gathered_ple_embedding, DType::BF16, geometry::kHidden, batch) ||
+        !exact_tensor(final_hidden, DType::BF16, geometry::kHidden, batch) ||
         !exact_tensor(logits, DType::BF16, 248'320, batch) ||
         !exact_output_head(model.output_head) || stream == nullptr) {
+        if (std::getenv("NINFER_DEBUG_KV") != nullptr) {
+            std::fprintf(stderr,
+                         "[dc] emb=(%d,%d) tok=(%d,%d) mrope=(%d,%d,%d) rows=(%d,%d)\n"
+                         "     src=(%d,%d) dst=(%d,%d) ple=(%d,%d) hid=(%d,%d) logits=(%d,%d) b=%d blk=%d\n",
+                         embedding.ne[0], embedding.ne[1], token_indices.ne[0], token_indices.ne[1],
+                         mrope_positions.ne[0], mrope_positions.ne[1], mrope_positions.ne[2],
+                         table_rows.ne[0], table_rows.ne[1], source_slots.ne[0], source_slots.ne[1],
+                         destination_slots.ne[0], destination_slots.ne[1],
+                         gathered_ple_embedding.ne[0], gathered_ple_embedding.ne[1],
+                         final_hidden.ne[0], final_hidden.ne[1], logits.ne[0], logits.ne[1], batch,
+                         active_blocks);
+        }
         throw std::invalid_argument("Flash-Next text decode core received an invalid input view");
     }
     validate_flash_next_decode_state(state, state_slots);
@@ -347,7 +359,7 @@ void flash_next_text_decode_core(const TextModelView& model, const Tensor& embed
         const auto mtp_scope = workspace.scope();
         Tensor mtp_embedding = embedding;
         if (mtp_token_ids != nullptr) {
-            mtp_embedding = workspace.alloc(DType::BF16, {2'560, batch}, 256);
+            mtp_embedding = workspace.alloc(DType::BF16, {geometry::kHidden, batch}, 256);
             ops::embedding(*mtp_token_ids, model.token_embedding, mtp_embedding, stream);
         }
         flash_next_mtp_teacher_extend(*model.mtp, mtp_embedding, round_ws.hyper_hidden,
@@ -386,7 +398,7 @@ void flash_next_text_decode(const TextModelView& model, const Tensor& token_ids,
         throw std::invalid_argument("Flash-Next text decode token embedding input is invalid");
     }
     const auto round_scope = workspace.scope();
-    Tensor embedding       = workspace.alloc(DType::BF16, {2'560, batch}, 256);
+    Tensor embedding       = workspace.alloc(DType::BF16, {geometry::kHidden, batch}, 256);
     ops::embedding(token_ids, model.token_embedding, embedding, stream);
     flash_next_text_decode_core(model, embedding, token_indices, mrope_positions, table_rows,
                                 source_slots, destination_slots, gathered_ple_embedding,
@@ -409,15 +421,15 @@ void flash_next_text_prefill_chunk(const TextModelView& model, const Tensor& emb
     if (tokens <= 0 || maximum_blocks <= 0 || maximum_blocks > 65'536 || first_token_index < 0 ||
         table_row < 0 || source_slot < 0 || source_slot >= state_slots || destination_slot < 0 ||
         destination_slot >= state_slots ||
-        !exact_tensor(embedding, DType::BF16, 2'560, tokens) ||
+        !exact_tensor(embedding, DType::BF16, geometry::kHidden, tokens) ||
         !exact_tensor(token_indices, DType::I32, tokens) ||
         mrope_positions.dtype != DType::I32 || !mrope_positions.is_contiguous() ||
         !aligned_to(mrope_positions.data, 16) ||
         !((mrope_positions.ne[0] == 3 && mrope_positions.ne[1] == tokens) ||
           (mrope_positions.ne[0] == tokens && mrope_positions.ne[1] == 3) ||
           (mrope_positions.ne[0] == 1 && mrope_positions.ne[1] == 3 && mrope_positions.ne[2] == tokens)) ||
-        !exact_tensor(gathered_ple_embedding, DType::BF16, 2'560, tokens) ||
-        !exact_tensor(final_hidden, DType::BF16, 2'560, 1) ||
+        !exact_tensor(gathered_ple_embedding, DType::BF16, geometry::kHidden, tokens) ||
+        !exact_tensor(final_hidden, DType::BF16, geometry::kHidden, 1) ||
         !exact_tensor(logits, DType::BF16, 248'320, 1) ||
         !exact_output_head(model.output_head) || stream == nullptr) {
         throw std::invalid_argument("Flash-Next text prefill chunk received an invalid input view");
@@ -524,7 +536,7 @@ void flash_next_text_prefill_chunk(const TextModelView& model, const Tensor& emb
         const auto mtp_scope = workspace.scope();
         Tensor mtp_embedding = embedding;
         if (mtp_token_ids != nullptr) {
-            mtp_embedding = workspace.alloc(DType::BF16, {2'560, tokens}, 256);
+            mtp_embedding = workspace.alloc(DType::BF16, {geometry::kHidden, tokens}, 256);
             ops::embedding(*mtp_token_ids, model.token_embedding, mtp_embedding, stream);
         }
         flash_next_mtp_teacher_extend(*model.mtp, mtp_embedding, round_ws.hyper_hidden,

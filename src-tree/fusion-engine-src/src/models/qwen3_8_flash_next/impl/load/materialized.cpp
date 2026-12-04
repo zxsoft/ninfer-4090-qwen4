@@ -587,14 +587,17 @@ MoeWeights load_moe(const MoePlan& plan, const artifact::MaterializedArtifact& b
 }
 
 GdnWeights load_gdn(const GdnPlan& plan, const artifact::MaterializedArtifact& backing) {
+    // The fused projections are BF16 in a converted artifact (they concatenate several checkpoint
+    // tensors), so build them as BF16 weights; the engine accepts either representation.
     return {
-        .a_log             = bf16_tensor(backing, plan.a_log, {48}),
-        .convolution       = bf16_tensor(backing, plan.convolution, {10'240, 4}),
-        .dt_bias           = bf16_tensor(backing, plan.dt_bias, {48}),
-        .a_b_projection    = bf16_weight(backing, plan.a_b_projection, 96, 2'560),
-        .norm              = bf16_tensor(backing, plan.norm, {128}),
-        .query_key_value_z = fp8_weight(backing, plan.query_key_value_z, 16'384, 2'560),
-        .output            = fp8_weight(backing, plan.output, 2'560, 6'144),
+        .a_log          = bf16_tensor(backing, plan.a_log, {geometry::kGdnValueHeads}),
+        .convolution    = bf16_tensor(backing, plan.convolution, {geometry::kGdnInQkv, 4}),
+        .dt_bias        = bf16_tensor(backing, plan.dt_bias, {geometry::kGdnValueHeads}),
+        .a_b_projection = bf16_weight(backing, plan.a_b_projection, geometry::kGdnAB, geometry::kHidden),
+        .norm           = bf16_tensor(backing, plan.norm, {geometry::kGdnValueDim}),
+        .query_key_value_z =
+            bf16_weight(backing, plan.query_key_value_z, geometry::kGdnQkvZ, geometry::kHidden),
+        .output = bf16_weight(backing, plan.output, geometry::kHidden, geometry::kGdnOut),
     };
 }
 
