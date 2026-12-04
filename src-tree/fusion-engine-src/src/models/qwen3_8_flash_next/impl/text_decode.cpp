@@ -573,6 +573,25 @@ void flash_next_text_prefill_chunk(const TextModelView& model, const Tensor& emb
         // Attention hyper prepare -> block_input [2560, T]
         flash_next_hyper_prepare(round_ws.hyper_hidden, model.layers[layer].attention_hyper,
                                  round_ws.hyper_scratch, round_ws.block_input, stream);
+        if (std::getenv("NINFER_DEBUG_SAMPLE") != nullptr && layer == 0) {
+            const auto rep = [&](const char* label, const Tensor& t) {
+                const std::size_t n = static_cast<std::size_t>(t.ne[0]) * t.ne[1];
+                std::vector<std::uint16_t> host(n);
+                CUDA_CHECK(cudaMemcpyAsync(host.data(), t.data, n * sizeof(std::uint16_t),
+                                           cudaMemcpyDeviceToHost, stream));
+                CUDA_CHECK(cudaStreamSynchronize(stream));
+                std::size_t bad = 0; float lo = 0.0F, hi = 0.0F; std::size_t fin = 0;
+                for (std::size_t i = 0; i < n; ++i) {
+                    const std::uint32_t bits = static_cast<std::uint32_t>(host[i]) << 16U;
+                    float v = 0.0F; std::memcpy(&v, &bits, sizeof(v));
+                    if (!std::isfinite(v)) { ++bad; continue; }
+                    if (fin == 0) { lo = hi = v; } else { lo = std::min(lo, v); hi = std::max(hi, v); }
+                    ++fin;
+                }
+                std::fprintf(stderr, "[L0] %s n=%zu lo=%.4f hi=%.4f bad=%zu\n", label, n, lo, hi, bad);
+            };
+            rep("block_input", round_ws.block_input);
+        }
         stage_ledger_record(stream, FlashNextStageId::Hyper_PrepareAttn);
         emit_state(prefix + "attn_block_input", round_ws.block_input);
 
@@ -630,6 +649,27 @@ void flash_next_text_prefill_chunk(const TextModelView& model, const Tensor& emb
                                 round_ws.hyper_hidden, stream);
         stage_ledger_record(stream, FlashNextStageId::Hyper_InjectMlp);
         emit_state(prefix + "hyper_after_mlp", round_ws.hyper_hidden);
+        if (std::getenv("NINFER_DEBUG_SAMPLE") != nullptr && layer < 3) {
+            const std::size_t elements = static_cast<std::size_t>(round_ws.hyper_hidden.ne[0]) *
+                                         round_ws.hyper_hidden.ne[1];
+            static std::vector<std::uint16_t> host;
+            host.resize(elements);
+            CUDA_CHECK(cudaMemcpyAsync(host.data(), round_ws.hyper_hidden.data,
+                                       elements * sizeof(std::uint16_t), cudaMemcpyDeviceToHost,
+                                       stream));
+            CUDA_CHECK(cudaStreamSynchronize(stream));
+            std::size_t bad = 0;
+            float lo = 0.0F, hi = 0.0F; std::size_t finite = 0;
+            for (std::size_t i = 0; i < elements; ++i) {
+                const std::uint32_t bits = static_cast<std::uint32_t>(host[i]) << 16U;
+                float value = 0.0F; std::memcpy(&value, &bits, sizeof(value));
+                if (!std::isfinite(value)) { ++bad; continue; }
+                if (finite == 0) { lo = hi = value; } else { lo = std::min(lo, value); hi = std::max(hi, value); }
+                ++finite;
+            }
+            std::fprintf(stderr, "[layer] %zu n=%zu lo=%.4f hi=%.4f bad=%zu\n", layer, elements, lo,
+                         hi, bad);
+        }
     }
 
     if (state.mtp_backbone_hidden.data != nullptr) {
