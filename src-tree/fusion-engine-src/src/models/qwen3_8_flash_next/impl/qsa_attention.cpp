@@ -1,4 +1,6 @@
 #include "models/qwen3_8_flash_next/impl/qsa_attention.h"
+#include <cstdio>
+#include <cstring>
 #include "models/qwen3_8_flash_next/impl/geometry.h"
 
 #include "ninfer/ops/linear.h"
@@ -187,6 +189,22 @@ void flash_next_qsa_attention_prefill_chunk(
         allocate_flash_next_qsa_attention_workspace(workspace, tokens);
     const ops::LinearPolicy linear_policy =
         tokens >= 16 ? ops::LinearPolicy::AllowA8 : ops::LinearPolicy::A16Only;
+    if (std::getenv("NINFER_DEBUG_SAMPLE") != nullptr) {
+        std::uint16_t host[4] = {0, 0, 0, 0};
+        cudaMemcpyAsync(host, weights.query_gate_key_value.qdata, sizeof(host),
+                       cudaMemcpyDeviceToHost, stream);
+        cudaStreamSynchronize(stream);
+        float v0 = 0.0F, v1 = 0.0F, v2 = 0.0F, v3 = 0.0F;
+        std::uint32_t b0 = static_cast<std::uint32_t>(host[0]) << 16U;
+        std::uint32_t b1 = static_cast<std::uint32_t>(host[1]) << 16U;
+        std::uint32_t b2 = static_cast<std::uint32_t>(host[2]) << 16U;
+        std::uint32_t b3 = static_cast<std::uint32_t>(host[3]) << 16U;
+        std::memcpy(&v0, &b0, 4); std::memcpy(&v1, &b1, 4);
+        std::memcpy(&v2, &b2, 4); std::memcpy(&v3, &b3, 4);
+        std::fprintf(stderr, "[qsa-w] n=%d k=%d qtype=%d vals=%.6f %.6f %.6f %.6f\n",
+                     weights.query_gate_key_value.n, weights.query_gate_key_value.k,
+                     static_cast<int>(weights.query_gate_key_value.qtype), v0, v1, v2, v3);
+    }
     ops::linear(input, weights.query_gate_key_value, scratch.projected, linear_policy, workspace,
                 stream);
     stage_ledger_record(stream, FlashNextStageId::QSA_Projection);
