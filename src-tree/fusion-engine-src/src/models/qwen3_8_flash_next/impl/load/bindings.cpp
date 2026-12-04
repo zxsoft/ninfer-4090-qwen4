@@ -257,12 +257,25 @@ MoePlan bind_moe(Binder& binder, const std::string& prefix, NumericFormat expert
 }
 
 GdnPlan bind_gdn(Binder& binder, const std::string& prefix) {
+    // a_log / dt_bias are fp32 in the published checkpoint while the rest of the GDN block is
+    // bf16; take whatever the container declares instead of assuming bf16.
+    const auto declared = [&](std::string_view suffix, NumericFormat fallback,
+                              StorageLayout fallback_layout) {
+        if (const auto* descriptor = binder.find(prefix + std::string(suffix))) {
+            if (const auto* tensor = std::get_if<port::TensorDescriptor>(descriptor)) {
+                return std::pair{tensor->format, tensor->layout};
+            }
+        }
+        return std::pair{fallback, fallback_layout};
+    };
+    const auto [a_log_format, a_log_layout]     = declared("a_log", NumericFormat::BF16, kBf16Layout);
+    const auto [dt_bias_format, dt_bias_layout] = declared("dt_bias", NumericFormat::BF16, kBf16Layout);
     return {
-        .a_log = bind_device(binder, prefix + "a_log", NumericFormat::BF16, kBf16Layout,
+        .a_log = bind_device(binder, prefix + "a_log", a_log_format, a_log_layout,
                              {geometry::kGdnValueHeads}),
         .convolution = bind_device(binder, prefix + "convolution", NumericFormat::BF16, kBf16Layout,
                                    {4, geometry::kGdnInQkv}),
-        .dt_bias = bind_device(binder, prefix + "dt_bias", NumericFormat::BF16, kBf16Layout,
+        .dt_bias = bind_device(binder, prefix + "dt_bias", dt_bias_format, dt_bias_layout,
                                {geometry::kGdnValueHeads}),
         .a_b_projection = bind_device(binder, prefix + "a_b_projection", NumericFormat::BF16,
                                       kBf16Layout, {geometry::kGdnAB, geometry::kHidden}),
