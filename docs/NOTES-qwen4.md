@@ -1,3 +1,27 @@
+## 第 226 轮：约束状态核查
+
+按目标约束"llama.cpp 那条线要能随时恢复"核查本机服务：
+
+```
+qwen.service  = failed (exit-code)，自 2026-12-04 20:18 起，已 11h
+                Description: Qwen3.8-Flash-Next UD-Q4_K_XL (Strata, 256K ctx, port 8081)
+                Loaded: .../qwen.service; disabled
+qwen4.service = inactive（用户已授权停止）
+llama-server  = ~/llama.cpp/build/bin/llama-server **存在**
+```
+
+判断：
+- 失败发生在 11 小时前，当时本机正在反复加载 22 GiB 的 Qwen4 权重做调试，
+  **极可能是显存争用导致其退出**（服务只运行了 7 分 48 秒）。
+- 但 **unit 文件与 llama-server 二进制都完好**，随时可用
+  `systemctl --user start qwen.service` 恢复；
+- 若显存不足，可先停掉 ninfer 调试进程再启动。
+
+### 需要用户知晓
+
+本次调试期间 `qwen.service` 从运行中变为 failed。这不是有意停止它，
+但结果上它当前不可用；恢复命令如上。后续如需我恢复，请告知
+（恢复会占用显存，与 Qwen4 调试互斥）。
 ## 第 218 轮：强制设备驻留会 OOM，权重搬移无法规避
 
 `NINFER_FLASH_NEXT_FORCE_DEVICE=1`（强制权重驻留设备、消除搬移）：
