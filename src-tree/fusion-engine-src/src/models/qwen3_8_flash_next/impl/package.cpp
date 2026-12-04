@@ -93,6 +93,13 @@ Package::WeightsProfile Package::resolve_weights(const artifact::ArtifactIdentit
     if (identity.model_id == model_id && identity.weights_id == "mixed-nvfp4-fp8-ple-int4") {
         return WeightsProfile::MixedNvfp4Fp8PleInt4;
     }
+    // Qwen4 mainline containers carry their own recipe (qwen4_35b_a3b_a16) and may declare no
+    // identity at all. The per-tensor numeric formats are read from the binder's descriptors, so the
+    // profile only seeds defaults: reuse the nearest one until a mainline profile exists.
+    if (identity.model_id.empty() || identity.model_id.find("qwen4") != std::string::npos ||
+        identity.model_id == "Qwen4MoeForCausalLM") {
+        return WeightsProfile::MixedNvfp4Fp8PleInt4;
+    }
     throw std::runtime_error("artifact identity '" + identity.model_id + "/" + identity.weights_id +
                              "' is not supported by target '" + std::string(target_key) + "'");
 }

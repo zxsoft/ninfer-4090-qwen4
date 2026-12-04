@@ -7,7 +7,13 @@
 namespace ninfer::models::qwen3_8_flash_next::detail {
 
 void validate_identity(const artifact::ArtifactIdentity& identity) {
-    if (identity.model_id != kExpectedModelId || identity.weights_id != kExpectedWeightsId) {
+    // Accept the Qwen4 mainline container as well: it declares its own model_id (or none at all)
+    // and a different quant recipe, but the text graph it feeds is the one this loader builds.
+    const bool is_qwen4_mainline = identity.model_id.empty() ||
+                                   identity.model_id.find("qwen4") != std::string::npos ||
+                                   identity.model_id == "Qwen4MoeForCausalLM";
+    if (!is_qwen4_mainline &&
+        (identity.model_id != kExpectedModelId || identity.weights_id != kExpectedWeightsId)) {
         throw artifact::ArtifactError("FlashNextTextLoader: unsupported model identity: expected " +
                                       std::string(kExpectedIdentity) + ", got " +
                                       identity.model_id + "/" + identity.weights_id);

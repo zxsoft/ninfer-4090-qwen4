@@ -815,7 +815,21 @@ ConstructedModel construct_model(const EngineOptions& options, DeviceContext& de
     StartupPhaseScope inspect(options.startup_observer, StartupPhase::ArtifactInspect);
     artifact::Reader reader(options.artifact_path);
     inspect.complete();
-    if (reader.identity().model_id == models::qwen3_8_flash_next::Package::model_id) {
+    // The Qwen4 mainline container (Qwen4MoeForCausalLM / qwen4_moe_text) carries a model_id of its
+    // own, but it is the same GDN+QSA+hyper-connection family the Flash-Next port implements.
+    // Route it to the Flash-Next assembly instead of the dense Qwen3.5 one, which would ask for a
+    // plain `text/final_norm` the mainline architecture does not have.
+    bool qwen4_family = false;
+    try {
+        const auto& text_config = reader.directory().component("text").config;
+        const auto& names       = text_config.at("architectures");
+        qwen4_family = names.is_array() && names.size() == 1 &&
+                       names[0] == "Qwen4MoeForCausalLM";
+    } catch (const std::exception&) {
+        qwen4_family = false;
+    }
+    if (reader.identity().model_id == models::qwen3_8_flash_next::Package::model_id ||
+        qwen4_family) {
         return assemble_flash_next(options, device, reader, start);
     }
     return assemble_fusion(options, device, reader, start);
