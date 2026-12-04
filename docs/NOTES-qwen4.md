@@ -660,3 +660,59 @@ manifest 里 `"object": "weight/000128"` 是**字符串 id**，
 在 `find()` 里对 `text/layers/0/mlp/experts/gate_up` 打印三件事：
 `bindings 命中？`、`parts[0].object.index`、`objects[index] 的 variant 类型与 id`。
 一次运行即可定性，不用再猜。
+
+## 2026-12-05 状态快照（第 146 轮）
+
+### 已完成
+
+- **几何参数化**：`impl/geometry.h` 单一来源，`-DNINFER_QWEN4_GEOMETRY` 选择
+  （40 层 / hidden 2048 / 256 专家 top-8 / moe_inter 512 / QSA 16 头 10 层 /
+   GDN 32 值头 30 层 / kHcLowRank 256 / kPleWidth 128 / kPleRowsPerShard 1'250'028），
+  两套 static_assert 同时锁死。
+- **转换器**：`qwen4_35b_a3b` recipe 产出 1026 对象 / 36.3 GB 单文件容器，
+  含 PLE 128 分片（u4z8g16_f16）、NVFP4 专家 bank、bf16 注意力与 hyper。
+- **前向数值**：prefill 全链路（40 层 + mixer + output head）logits 全部有限
+  （248320/248320，范围约 ±9）。
+- **已验证模块**：GDN、QSA（投影/norm/gate/key/value/attention）、MoE（NVFP4 解码）、
+  超连接（prepare/inject/mixer 的 prefill 路线）、PLE（gather + decode +
+  injection，量级 ±1）。
+
+### 过程中修复的代表性缺陷（均为 Flash-Next 常量残留）
+
+1. `repeat_embedding_kernel` 的 10'240/2'560 步长 → kConcat/kHidden。
+2. NVFP4 bank 的 scale 平面被二次编码（`.to(float8_e4m3fn)` 作用在已是 E4M3
+   字节的 uint8 上）→ MoE 输出偏大 1e7 倍；另需 m128x4 swizzle。
+3. `router` 与 `shared_score` 被打包成 257 行对象 → 引擎按两个权重读时行错位。
+4. 文本注意力投影被绑定为 `FP8_E4M3FN_ROW_F32` 而产物是 bf16；
+   且 `load_attention` 仍用 `fp8_weight` 构造 → qtype 变成 ggml 块格式。
+5. `selected_block_attention` 的头数/头维（24/256/12）与输出写回的 12 头循环
+   → Qwen4 每 kv 组只有 8 头，越界写。
+6. PLE 表几何 `kPleRowsPerShard=2'500'012`、`kPleRowWidth=160`（Flash-Next）
+   → 行映射全错；改由 geometry 派生后 PLE 量级恢复正常。
+7. PLE 解压内核的 1280/80/10 硬编码，以及 `gather_ple_rows_compressed` 的
+   scale 行宽按组数而非字节。
+8. `program.cpp` 在加载自产容器时仍用编译内置的 `kPleIndexMetadata`
+   （总行数 320M vs 我们的 160M）→ 越界读。
+9. `hyper_hidden` 回拷的 10'240 越界（改 kConcat）。
+10. mixer up-reduce 的第二段累加无条件读列 256..319（kHcLowRank=256 时越界）。
+
+### 尚未解决
+
+- **单 token 解码路径**：`tokens=1` 的 40 层循环结束后 `hyper_hidden` 为 NaN。
+  对照实验（把 mixer 路线阈值降到 0，强制走 MMA 路线）显示 mixer 的**输入**
+  已是 NaN，说明问题在该循环内部，而非 mixer。
+  注意：`[layerA]` 等逐层探针装在处理 `tokens=23` 的函数里，
+  `tokens=1` 的循环是另一条代码路径，尚未被逐层覆盖（`[decA-init]` 证明初值正常）。
+- 因此尚未产出可读 token，也还没有 tok/s 数据。
+
+### 复现命令
+
+```bash
+NINFER_FLASH_NEXT_DISABLE_MTP=1 NINFER_LINEAR_ROUTES=legacy \
+NINFER_FLASH_NEXT_EXPERTS_HOST=1 \
+/tmp/build-qwen4/apps/ninfer ~/models/qwen4-self.ninfer \
+  --no-cuda-graph --prompt "hi" --max-new 8
+```
+
+调试开关：`NINFER_DEBUG_SAMPLE=1`（各阶段 bad 计数）、`NINFER_DEBUG_KV=1`、
+`NINFER_FLASH_NEXT_HYPER_LEGACY=1`、`NINFER_FLASH_NEXT_QSA_PREFILL_MMA=0`。
