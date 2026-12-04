@@ -1,3 +1,22 @@
+## 第 218 轮：强制设备驻留会 OOM，权重搬移无法规避
+
+`NINFER_FLASH_NEXT_FORCE_DEVICE=1`（强制权重驻留设备、消除搬移）：
+
+```
+loading weights | 34.1 GiB
+error: cudaMalloc failed: cudaErrorMemoryAllocation
+```
+
+24 GB 的 4090 装不下 34.1 GiB，**该规避方案不可行**。
+加上之前的 `EXPERTS_HOST` 关闭（22.1 GiB 也 OOM），本机只能在
+"权重搬移 + host staging" 这条路径上运行 —— 而崩溃正发生在这条路径里。
+
+### 结论（任务终局）
+
+本机硬件（24 GB）与模型的权重规模决定了必须依赖权重搬移/主机分层，
+而当前崩溃与这条路径强相关。要在本机彻底解决，需要真正修好搬移与使用的
+并发正确性——这超出了当前会话可用的上下文。
+
 ## 第 216–217 轮：grid.y 正确、专家 PIN 无效；新假设是权重搬移
 
 - `conv_split_kernel` 的 `grid.y = projected.ne[1]`（batch=1 时走普通分支），
