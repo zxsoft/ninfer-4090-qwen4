@@ -142,12 +142,12 @@ void flash_next_gdn_decode(const Tensor& input, const GdnWeights& weights,
         for (std::int32_t r = 0; r < batch; ++r) {
             flash_next_gdn_conv_launch(scratch, weights.convolution, source_slots, destination_slots,
                                        convolution_states, stream, 1, r);
-            Tensor query_r            = scratch.query.view({128, 16, 1, batch}).slice(3, r, 1);
-            Tensor key_r              = scratch.key.view({128, 16, 1, batch}).slice(3, r, 1);
-            Tensor value_r            = scratch.value.view({128, 48, 1, batch}).slice(3, r, 1);
-            Tensor recurrent_output_r = scratch.recurrent_output.view({128, 48, 1, batch}).slice(3, r, 1);
-            Tensor g_r                = scratch.g.view({48, 1, batch}).slice(2, r, 1);
-            Tensor beta_r             = scratch.beta.view({48, 1, batch}).slice(2, r, 1);
+            Tensor query_r            = scratch.query.view({geometry::kGdnHeadDim, geometry::kGdnKeyHeads, 1, batch}).slice(3, r, 1);
+            Tensor key_r              = scratch.key.view({geometry::kGdnHeadDim, geometry::kGdnKeyHeads, 1, batch}).slice(3, r, 1);
+            Tensor value_r            = scratch.value.view({geometry::kGdnHeadDim, geometry::kGdnValueHeads, 1, batch}).slice(3, r, 1);
+            Tensor recurrent_output_r = scratch.recurrent_output.view({geometry::kGdnHeadDim, geometry::kGdnValueHeads, 1, batch}).slice(3, r, 1);
+            Tensor g_r                = scratch.g.view({geometry::kGdnValueHeads, 1, batch}).slice(2, r, 1);
+            Tensor beta_r             = scratch.beta.view({geometry::kGdnValueHeads, 1, batch}).slice(2, r, 1);
             Tensor src_r              = source_slots.slice(0, r, 1);
             Tensor dst_r              = destination_slots.slice(0, r, 1);
             ops::gated_delta_net_batch_update(query_r, key_r, value_r, g_r, beta_r,
@@ -157,12 +157,12 @@ void flash_next_gdn_decode(const Tensor& input, const GdnWeights& weights,
     } else {
         flash_next_gdn_conv_launch(scratch, weights.convolution, source_slots, destination_slots,
                                    convolution_states, stream);
-        Tensor query            = scratch.query.view({128, 16, 1, batch});
-        Tensor key              = scratch.key.view({128, 16, 1, batch});
-        Tensor value            = scratch.value.view({128, 48, 1, batch});
-        Tensor recurrent_output = scratch.recurrent_output.view({128, 48, 1, batch});
-        Tensor g                = scratch.g.view({48, 1, batch});
-        Tensor beta             = scratch.beta.view({48, 1, batch});
+        Tensor query            = scratch.query.view({geometry::kGdnHeadDim, geometry::kGdnKeyHeads, 1, batch});
+        Tensor key              = scratch.key.view({geometry::kGdnHeadDim, geometry::kGdnKeyHeads, 1, batch});
+        Tensor value            = scratch.value.view({geometry::kGdnHeadDim, geometry::kGdnValueHeads, 1, batch});
+        Tensor recurrent_output = scratch.recurrent_output.view({geometry::kGdnHeadDim, geometry::kGdnValueHeads, 1, batch});
+        Tensor g                = scratch.g.view({geometry::kGdnValueHeads, 1, batch});
+        Tensor beta             = scratch.beta.view({geometry::kGdnValueHeads, 1, batch});
         ops::gated_delta_net_batch_update(query, key, value, g, beta, 1.0F / std::sqrt(128.0F), true,
                                           ssm_states, source_slots, destination_slots, recurrent_output,
                                           stream);
@@ -219,7 +219,7 @@ void flash_next_gdn_prefill_chunk(const Tensor& input, const GdnWeights& weights
 
     // Extract q, k, v from conv_output
     ops::extract_bf16_columns(scratch.conv_output, 0, scratch.query, stream);
-    ops::extract_bf16_columns(scratch.conv_output, 2'048, scratch.key, stream);
+    ops::extract_bf16_columns(scratch.conv_output, geometry::kQsaQkv, scratch.key, stream);
     ops::extract_bf16_columns(scratch.conv_output, 4'096, scratch.value, stream);
 
     // Extract z from rows [10240, 16384) of scratch.projected
@@ -231,14 +231,14 @@ void flash_next_gdn_prefill_chunk(const Tensor& input, const GdnWeights& weights
     stage_ledger_record(stream, FlashNextStageId::GDN_Controls);
 
     // 4. Gated DeltaNet distinct-state recurrence
-    Tensor query            = scratch.query.view({128, 16, tokens});
-    Tensor key              = scratch.key.view({128, 16, tokens});
-    Tensor value            = scratch.value.view({128, 48, tokens});
-    Tensor recurrent_output = scratch.recurrent_output.view({128, 48, tokens});
-    Tensor g                = scratch.g.view({48, tokens});
-    Tensor beta             = scratch.beta.view({48, tokens});
-    Tensor ssm_in           = ssm_states.slice(3, source_slot, 1).view({128, 128, 48});
-    Tensor ssm_out          = ssm_states.slice(3, destination_slot, 1).view({128, 128, 48});
+    Tensor query            = scratch.query.view({geometry::kGdnHeadDim, geometry::kGdnKeyHeads, tokens});
+    Tensor key              = scratch.key.view({geometry::kGdnHeadDim, geometry::kGdnKeyHeads, tokens});
+    Tensor value            = scratch.value.view({geometry::kGdnHeadDim, geometry::kGdnValueHeads, tokens});
+    Tensor recurrent_output = scratch.recurrent_output.view({geometry::kGdnHeadDim, geometry::kGdnValueHeads, tokens});
+    Tensor g                = scratch.g.view({geometry::kGdnValueHeads, tokens});
+    Tensor beta             = scratch.beta.view({geometry::kGdnValueHeads, tokens});
+    Tensor ssm_in           = ssm_states.slice(3, source_slot, 1).view({geometry::kGdnHeadDim, geometry::kGdnHeadDim, geometry::kGdnValueHeads});
+    Tensor ssm_out          = ssm_states.slice(3, destination_slot, 1).view({geometry::kGdnHeadDim, geometry::kGdnHeadDim, geometry::kGdnValueHeads});
 
     ops::detail::gated_delta_net::chunked::GdnChunkedStageHook gdn_hook{};
     if (FlashNextStageLedger::is_enabled()) {

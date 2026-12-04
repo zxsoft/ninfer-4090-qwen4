@@ -1,4 +1,5 @@
 #include <cstdio>
+#include "models/qwen3_8_flash_next/impl/geometry.h"
 #include <cstdlib>
 #include <cuda_bf16.h>
 
@@ -149,9 +150,9 @@ void flash_next_moe(const Tensor& input, const MoeWeights& weights, Tensor& outp
 //   * nvfp4-only policies (CPU expert serve, drop/subst) are refused loudly both here and at the
 //     load face (block-5 ruling: refuse, never silently ignore).
 // Geometry note: the gate_up bank is [gate; up] per expert -- exactly the fused parent form
-// `gguf_swiglu` takes with up == nullptr. The down product's K = 640 fails `require_gguf`'s
+// `gguf_swiglu` takes with up == nullptr. The down product's K = geometry::kMoeInter fails `require_gguf`'s
 // K % 512 gate, so it goes through the bridge's vector product directly; the vector kernel itself
-// only needs K % block-elements == 0, and 640 is whole 32/64-element blocks. The activation
+// only needs K % block-elements == 0, and geometry::kMoeInter is whole 32/64-element blocks. The activation
 // quantizer's gate is K % 32 in this change (see quantize_vector_activation).
 // Determinism: host bookkeeping is path-order deterministic (path = token * topk + rank), the
 // kernels are deterministic, and the combine accumulates rank 0..9 then the shared term.
@@ -172,7 +173,7 @@ bool gguf_banks_ok(const MoeWeights& weights) {
                bank.row_bytes == static_cast<std::uint64_t>(columns / block.elements) *
                                     static_cast<std::uint64_t>(block.bytes);
     };
-    return ok(weights.gguf_gate_up, 1'280, 2'560) && ok(weights.gguf_down, 2'560, 640);
+    return ok(weights.gguf_gate_up, geometry::kExpertGateUp, geometry::kHidden) && ok(weights.gguf_down, geometry::kHidden, geometry::kMoeInter);
 }
 
 // Block-5 ruling: an nvfp4-only service policy next to a gguf bank refuses loudly (the load face
@@ -247,7 +248,7 @@ void flash_next_moe_gguf_experts(const Tensor& input, const MoeWeights& weights,
             if (path_slot[p] != slot) { continue; }
             const std::int32_t column = slot_begin[slot + 1]++;
             packed[column]            = p;
-            host_path_src[p]          = column * 2'560;
+            host_path_src[p]          = column * geometry::kHidden;
         }
     }
     auto* const path_src = static_cast<std::int32_t*>(scratch.gguf_path_src.data);
@@ -303,24 +304,24 @@ void flash_next_moe_gguf_experts(const Tensor& input, const MoeWeights& weights,
                             cudaMemcpyHostToDevice, stream);
             // The expert's token columns, then gate/up through the fused parent form.
             flash_next_moe_gguf_gather(static_cast<const __nv_bfloat16*>(input.data), token_ids,
-                                       2'560, cols, gather, stream);
-            Tensor x_view(gather, DType::BF16, {2'560, cols});
-            Tensor h_view(h_buf, DType::BF16, {640, cols});
+                                       geometry::kHidden, cols, gather, stream);
+            Tensor x_view(gather, DType::BF16, {geometry::kHidden, cols});
+            Tensor h_view(h_buf, DType::BF16, {geometry::kMoeInter, cols});
             const Weight gu_w =
                 make_gguf_weight(gu_plane + static_cast<std::uint64_t>(slot) * gu_bytes, gu.qtype,
                                  gu.row_bytes, gu.rows, gu.columns);
             ops::detail::gguf_swiglu(x_view, gu_w, nullptr, h_view, workspace, stream);
-            // Down: bridge-level, because K = 640 fails `require_gguf`'s K % 512 gate while the
+            // Down: bridge-level, because K = geometry::kMoeInter fails `require_gguf`'s K % 512 gate while the
             // vector kernel only needs whole blocks (see the section comment).
-            ops::gguf::quantize_vector_activation(h_buf, 640, cols, nullptr, down_act, stream);
+            ops::gguf::quantize_vector_activation(h_buf, geometry::kMoeInter, cols, nullptr, down_act, stream);
             const Weight dn_w =
                 make_gguf_weight(dn_plane + static_cast<std::uint64_t>(slot) * dn_bytes, dn.qtype,
                                  dn.row_bytes, dn.rows, dn.columns);
             ops::gguf::VectorOutput down_out{};
-            down_out.f32 = routed + static_cast<std::int64_t>(slot_begin[slot] + base) * 2'560;
-            down_out.column_stride = 2'560;
+            down_out.f32 = routed + static_cast<std::int64_t>(slot_begin[slot] + base) * geometry::kHidden;
+            down_out.column_stride = geometry::kHidden;
             ops::gguf::vector_product(ops::detail::gguf_type(dn.qtype), dn_w.qdata,
-                                      static_cast<std::int64_t>(dn.row_bytes), dn.rows, 640,
+                                      static_cast<std::int64_t>(dn.row_bytes), dn.rows, geometry::kMoeInter,
                                       down_act, cols, down_out, stream);
         }
     }
@@ -331,13 +332,13 @@ void flash_next_moe_gguf_experts(const Tensor& input, const MoeWeights& weights,
     auto* const shared_u   = static_cast<__nv_bfloat16*>(scratch.gguf_shared_u.data);
     auto* const shared_h   = static_cast<__nv_bfloat16*>(scratch.gguf_shared_h.data);
     auto* const shared_out = static_cast<__nv_bfloat16*>(scratch.gguf_shared_out.data);
-    Tensor g_view(shared_g, DType::BF16, {640, tokens});
-    Tensor u_view(shared_u, DType::BF16, {640, tokens});
-    Tensor sh_view(shared_h, DType::BF16, {640, tokens});
-    Tensor so_view(shared_out, DType::BF16, {2'560, tokens});
+    Tensor g_view(shared_g, DType::BF16, {geometry::kMoeInter, tokens});
+    Tensor u_view(shared_u, DType::BF16, {geometry::kMoeInter, tokens});
+    Tensor sh_view(shared_h, DType::BF16, {geometry::kMoeInter, tokens});
+    Tensor so_view(shared_out, DType::BF16, {geometry::kHidden, tokens});
     ops::linear(input, weights.shared_gate, g_view, stream);
     ops::linear(input, weights.shared_up, u_view, stream);
-    flash_next_moe_gguf_silu_mul(shared_g, shared_u, shared_h, 640 * tokens, stream);
+    flash_next_moe_gguf_silu_mul(shared_g, shared_u, shared_h, geometry::kMoeInter * tokens, stream);
     ops::linear(sh_view, weights.shared_down, so_view, stream);
 
     // 6. The 11-path combine.
@@ -390,21 +391,21 @@ void flash_next_moe_impl(const Tensor& input, const MoeWeights& weights, Tensor&
     }
 #endif
 
-    if (input.dtype != DType::BF16 || output.dtype != DType::BF16 || input.ne[0] != 2'560 ||
-        output.ne[0] != 2'560 || tokens < 1 || output.ne[1] != tokens ||
+    if (input.dtype != DType::BF16 || output.dtype != DType::BF16 || input.ne[0] != geometry::kHidden ||
+        output.ne[0] != geometry::kHidden || tokens < 1 || output.ne[1] != tokens ||
         input.ne[2] != 1 || input.ne[3] != 1 || output.ne[2] != 1 || output.ne[3] != 1 ||
         !input.is_contiguous() || !output.is_contiguous() || !aligned_to(input.data, 16) ||
-        !aligned_to(output.data, 16) || !exact_bf16_weight(weights.router, 512, 2'560) ||
-        !exact_bf16_weight(weights.shared_down, 2'560, 640) ||
-        !exact_bf16_weight(weights.shared_gate, 640, 2'560) ||
-        !exact_bf16_weight(weights.shared_up, 640, 2'560) ||
-        !exact_bf16_weight(weights.shared_gate_weight, 1, 2'560) ||
+        !aligned_to(output.data, 16) || !exact_bf16_weight(weights.router, 512, geometry::kHidden) ||
+        !exact_bf16_weight(weights.shared_down, geometry::kHidden, geometry::kMoeInter) ||
+        !exact_bf16_weight(weights.shared_gate, geometry::kMoeInter, geometry::kHidden) ||
+        !exact_bf16_weight(weights.shared_up, geometry::kMoeInter, geometry::kHidden) ||
+        !exact_bf16_weight(weights.shared_gate_weight, 1, geometry::kHidden) ||
         // Block-5: a gguf bank is validated against its own contract (bit-exact rows per its
         // format), not the nvfp4 bank geometry -- and vice versa.
         !(weights.experts_gguf
               ? gguf_banks_ok(weights)
-              : (exact_expert_bank(weights.expert_gate_up, 1'280, 2'560) &&
-                 exact_expert_bank(weights.expert_down, 2'560, 640))) ||
+              : (exact_expert_bank(weights.expert_gate_up, geometry::kExpertGateUp, geometry::kHidden) &&
+                 exact_expert_bank(weights.expert_down, geometry::kHidden, geometry::kMoeInter))) ||
         stream == nullptr) {
         throw std::invalid_argument("Flash-Next MoE received an invalid exact target view");
     }
@@ -539,7 +540,7 @@ void flash_next_moe_impl(const Tensor& input, const MoeWeights& weights, Tensor&
             // the only thing that decides whether a predictive prefetch can pay: the transfer to hide
             // is 0.64 ms per layer inside a 1.79 ms compute window, so the coverage number is the
             // whole question.
-            constexpr std::int32_t kDumpHidden = 2'560;
+            constexpr std::int32_t kDumpHidden = geometry::kHidden;
             static __nv_bfloat16 host_hidden[8 * kDumpHidden];
             const std::size_t hidden_count =
                 static_cast<std::size_t>(kDumpHidden) * static_cast<std::size_t>(tokens);
@@ -670,17 +671,17 @@ void flash_next_moe_impl(const Tensor& input, const MoeWeights& weights, Tensor&
 void flash_next_moe_bf16(const Tensor& input, const MoeBf16Weights& weights, Tensor& output,
                          WorkspaceArena& workspace, cudaStream_t stream) {
     const std::int32_t tokens = input.ne[1];
-    if (input.dtype != DType::BF16 || output.dtype != DType::BF16 || input.ne[0] != 2'560 ||
-        output.ne[0] != 2'560 || tokens < 1 || output.ne[1] != tokens ||
+    if (input.dtype != DType::BF16 || output.dtype != DType::BF16 || input.ne[0] != geometry::kHidden ||
+        output.ne[0] != geometry::kHidden || tokens < 1 || output.ne[1] != tokens ||
         input.ne[2] != 1 || input.ne[3] != 1 || output.ne[2] != 1 || output.ne[3] != 1 ||
         !input.is_contiguous() || !output.is_contiguous() || !aligned_to(input.data, 16) ||
-        !aligned_to(output.data, 16) || !exact_bf16_weight(weights.router, 512, 2'560) ||
-        !exact_bf16_weight(weights.shared_down, 2'560, 640) ||
-        !exact_bf16_weight(weights.shared_gate, 640, 2'560) ||
-        !exact_bf16_weight(weights.shared_up, 640, 2'560) ||
-        !exact_bf16_weight(weights.shared_gate_weight, 1, 2'560) ||
-        !exact_bf16_expert_bank(weights.expert_gate_up, 1'280, 2'560) ||
-        !exact_bf16_expert_bank(weights.expert_down, 2'560, 640) || stream == nullptr) {
+        !aligned_to(output.data, 16) || !exact_bf16_weight(weights.router, 512, geometry::kHidden) ||
+        !exact_bf16_weight(weights.shared_down, geometry::kHidden, geometry::kMoeInter) ||
+        !exact_bf16_weight(weights.shared_gate, geometry::kMoeInter, geometry::kHidden) ||
+        !exact_bf16_weight(weights.shared_up, geometry::kMoeInter, geometry::kHidden) ||
+        !exact_bf16_weight(weights.shared_gate_weight, 1, geometry::kHidden) ||
+        !exact_bf16_expert_bank(weights.expert_gate_up, geometry::kExpertGateUp, geometry::kHidden) ||
+        !exact_bf16_expert_bank(weights.expert_down, geometry::kHidden, geometry::kMoeInter) || stream == nullptr) {
         throw std::invalid_argument("Flash-Next BF16 MoE received an invalid exact target view");
     }
     const auto scope              = workspace.scope();

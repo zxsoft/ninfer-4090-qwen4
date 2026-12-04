@@ -96,7 +96,7 @@ void flash_next_hyper_inject(const Tensor& block_output, const Tensor& injection
     if (hidden.dtype != DType::BF16 || hidden.ne[0] != geometry::kConcat || hidden.ne[2] != 1 ||
         hidden.ne[3] != 1 || tokens < 1 || !hidden.is_contiguous() ||
         !aligned_to(hidden.data, 16) || block_output.dtype != DType::BF16 ||
-        block_output.ne[0] != 2'560 || block_output.ne[1] != tokens ||
+        block_output.ne[0] != geometry::kHidden || block_output.ne[1] != tokens ||
         !block_output.is_contiguous() || !aligned_to(block_output.data, 16) ||
         injection.dtype != DType::FP32 || injection.ne[0] != 4 || injection.ne[1] != tokens ||
         !injection.is_contiguous() || !aligned_to(injection.data, 16) || stream == nullptr) {

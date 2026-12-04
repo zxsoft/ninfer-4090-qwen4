@@ -27,14 +27,14 @@
 namespace ninfer::models::qwen3_8_flash_next::detail {
 namespace {
 
-using Activation2560Geometry = ops::detail::Nvfp4ActivationGeometry<2'560>;
+using Activation2560Geometry = ops::detail::Nvfp4ActivationGeometry<geometry::kHidden>;
 using Activation640Geometry  = ops::detail::Nvfp4ActivationGeometry<640>;
 
-using GateGeometry = ops::detail::Nvfp4GemvGeometry<1'280, 2'560>;
+using GateGeometry = ops::detail::Nvfp4GemvGeometry<1'280, geometry::kHidden>;
 using GateSchedule =
     ops::detail::Nvfp4GemvSchedule<8, 2, 16, 4, ops::detail::Nvfp4ScaleAccess::Direct,
                                    ops::detail::Nvfp4CodeCache::Default, 1>;
-using DownGeometry = ops::detail::Nvfp4GemvGeometry<2'560, 640>;
+using DownGeometry = ops::detail::Nvfp4GemvGeometry<geometry::kHidden, 640>;
 
 constexpr int kHidden       = geometry::kHidden;
 constexpr int kIntermediate = 640;

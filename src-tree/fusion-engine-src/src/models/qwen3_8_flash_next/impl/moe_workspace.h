@@ -1,6 +1,7 @@
 ﻿#pragma once
 
 #include "core/arena.h"
+#include "models/qwen3_8_flash_next/impl/geometry.h"
 #include "core/tensor.h"
 #include "models/qwen3_8_flash_next/impl/expert_bank.h"
 #include "models/qwen3_8_flash_next/impl/moe_route.h"
@@ -82,7 +83,7 @@ struct FlashNextMoeWorkspace {
     Tensor staged_down_scales;
     Tensor staged_gate_up_divisors;
     Tensor staged_down_divisors;
-    // Block-6 W2: the CPU-serve forward face's partial plane [2'560, tokens] BF16 -- the H2D
+    // Block-6 W2: the CPU-serve forward face's partial plane [geometry::kHidden, tokens] BF16 -- the H2D
     // destination the served experts' contribution is added into `output` from. Allocated only
     // when the face is armed (serve master switch on), so every other arm's layout and envelope
     // are unchanged.
@@ -131,10 +132,10 @@ FlashNextMoeWorkspace allocate_flash_next_moe_workspace(Arena& arena, std::int32
         out.staged_down_divisors    = arena.alloc(DType::U8, {kStagedDivisorBytes}, 16);
     }
 
-    // Block-6 W2: the CPU-serve partial plane; see the member's note. 2'560 is this target's
+    // Block-6 W2: the CPU-serve partial plane; see the member's note. geometry::kHidden is this target's
     // compiled hidden, the same constant every other plane in this function uses.
     if (flash_next_cpu_serve_forward_enabled()) {
-        out.cpu_serve_partial = arena.alloc(DType::BF16, {2'560, tokens}, 256);
+        out.cpu_serve_partial = arena.alloc(DType::BF16, {geometry::kHidden, tokens}, 256);
     }
 
     if (tokens > 8) {
@@ -154,9 +155,9 @@ FlashNextMoeWorkspace allocate_flash_next_moe_workspace(Arena& arena, std::int32
             // envelope covers the worst SIMT tail (T = 511) at every capacity.
             constexpr std::int32_t kSimtTailColumns = 10 * 511 * 2; // FP32 [2560,10,511] in BF16 columns
             const std::int32_t staged_columns       = std::max(10 * tokens, kSimtTailColumns);
-            out.staged_down   = arena.alloc(DType::BF16, {2'560, staged_columns}, 256);
+            out.staged_down   = arena.alloc(DType::BF16, {geometry::kHidden, staged_columns}, 256);
         } else {
-            out.down_intermediate = arena.alloc(DType::FP32, {2'560, 10, tokens}, 256);
+            out.down_intermediate = arena.alloc(DType::FP32, {geometry::kHidden, 10, tokens}, 256);
         }
         out.task_counter      = arena.alloc(DType::I32, {4}, 16);
         out.act_codes         = arena.alloc(DType::U8, {1'280, tokens}, 256);
@@ -173,15 +174,15 @@ FlashNextMoeWorkspace allocate_flash_next_moe_workspace(Arena& arena, std::int32
             DType::U8, {static_cast<std::int32_t>(kGgufStagedPathsMax * kGgufGateUpBytesMax)}, 256);
         out.gguf_stage_down = arena.alloc(
             DType::U8, {static_cast<std::int32_t>(kGgufStagedPathsMax * kGgufDownBytesMax)}, 256);
-        out.gguf_routed     = arena.alloc(DType::FP32, {2'560, kGgufStagedPathsMax}, 256);
+        out.gguf_routed     = arena.alloc(DType::FP32, {geometry::kHidden, kGgufStagedPathsMax}, 256);
         out.gguf_path_src   = arena.alloc(DType::I32, {kGgufStagedPathsMax}, 16);
         out.gguf_token_ids  = arena.alloc(DType::I32, {kFlashNextRouteDecodeMaxTokens}, 16);
-        out.gguf_gather     = arena.alloc(DType::BF16, {2'560, kFlashNextRouteDecodeMaxTokens}, 256);
+        out.gguf_gather     = arena.alloc(DType::BF16, {geometry::kHidden, kFlashNextRouteDecodeMaxTokens}, 256);
         out.gguf_h          = arena.alloc(DType::BF16, {640, kFlashNextRouteDecodeMaxTokens}, 256);
         out.gguf_shared_g   = arena.alloc(DType::BF16, {640, kFlashNextRouteDecodeMaxTokens}, 256);
         out.gguf_shared_u   = arena.alloc(DType::BF16, {640, kFlashNextRouteDecodeMaxTokens}, 256);
         out.gguf_shared_h   = arena.alloc(DType::BF16, {640, kFlashNextRouteDecodeMaxTokens}, 256);
-        out.gguf_shared_out = arena.alloc(DType::BF16, {2'560, kFlashNextRouteDecodeMaxTokens}, 256);
+        out.gguf_shared_out = arena.alloc(DType::BF16, {geometry::kHidden, kFlashNextRouteDecodeMaxTokens}, 256);
         out.gguf_down_act = arena.alloc(
             DType::U8,
             {static_cast<std::int32_t>(
@@ -193,7 +194,7 @@ FlashNextMoeWorkspace allocate_flash_next_moe_workspace(Arena& arena, std::int32
         for (const QType qtype :
              {QType::GGUF_IQ2_S, QType::GGUF_IQ3_XXS, QType::GGUF_IQ3_S, QType::GGUF_IQ4_XS}) {
             proj_ws = std::max(proj_ws, ops::detail::gguf_swiglu_workspace_bytes(
-                                            ops::detail::GgufShape{qtype, 1'280, 2'560}, nullptr, 1,
+                                            ops::detail::GgufShape{qtype, 1'280, geometry::kHidden}, nullptr, 1,
                                             kFlashNextRouteDecodeMaxTokens));
         }
         out.gguf_proj_workspace =
