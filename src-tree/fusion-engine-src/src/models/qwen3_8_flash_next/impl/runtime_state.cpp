@@ -153,8 +153,10 @@ void FlashNextRuntimeAllocation::materialize_views() {
                                 ? DType::BF16
                                 : DType::FP32;
     const std::size_t ssm_elem_size = dtype_size(ssm_dtype);
-    const std::size_t gdn_ssm_bytes =
-        align_up_256(128ULL * 128ULL * 48ULL * plan_.state_slots * ssm_elem_size);
+    const std::size_t gdn_ssm_bytes = align_up_256(
+        static_cast<std::size_t>(geometry::kGdnHeadDim) *
+        static_cast<std::size_t>(geometry::kGdnHeadDim) *
+        static_cast<std::size_t>(geometry::kGdnValueHeads) * plan_.state_slots * ssm_elem_size);
     for (std::size_t i = 0; i < kGdnLayers; ++i) {
         state_view_.gdn_ssm_states[i] =
             Tensor(cur, ssm_dtype, {geometry::kGdnHeadDim, geometry::kGdnHeadDim, geometry::kGdnValueHeads,
@@ -196,7 +198,14 @@ void FlashNextRuntimeAllocation::materialize_views() {
         cur += align_up_256(3ULL * plan_.state_slots * sizeof(std::int32_t));
     }
 
-    if (kv_debug) { std::fprintf(stderr, "[sec] before 5 = %zu\n", layout_off()); }
+    if (kv_debug) {
+        std::fprintf(stderr,
+                     "[rec-layout] slots=%u conv=%zu ssm=%zu ple=%zu rawk=%zu rawp=%zu layers=%zu qsa=%zu\n",
+                     plan_.state_slots, gdn_conv_bytes, gdn_ssm_bytes, ple_conv_bytes,
+                     raw_keys_bytes, raw_pos_bytes, static_cast<std::size_t>(kGdnLayers),
+                     plan_.qsa_cache_layers());
+        std::fprintf(stderr, "[sec] before 5 = %zu\n", layout_off());
+    }
     // 5. Round buffers (device ingress/egress structs, gathered PLE, final hidden, logits)
     device_ingress_ = cur;
     cur += align_up_256(sizeof(FlashNextDecodeIngress));

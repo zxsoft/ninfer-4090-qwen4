@@ -158,6 +158,12 @@ compute_fixed_base_bytes(const FlashNextRuntimeConfig& config, std::uint32_t res
             3ULL * sizeof(std::int32_t) * resolved_state_slots));
     }
 
+    if (std::getenv("NINFER_DEBUG_KV") != nullptr) {
+        std::fprintf(stderr,
+                     "[rec-plan] slots=%u conv=%zu ssm=%zu ple=%zu rawk=%zu rawp=%zu cache_layers=%zu\n",
+                     resolved_state_slots, single_gdn_conv, single_gdn_ssm, ple_conv,
+                     single_raw_keys, single_raw_pos, cache_layers);
+    }
     // 3. Round buffers (pinned/device ingress & egress, plus gathered PLE, hidden, logits)
     const std::uint32_t round_batch_tokens =
         std::max(config.max_concurrency,

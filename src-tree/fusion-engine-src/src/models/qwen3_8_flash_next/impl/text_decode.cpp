@@ -91,14 +91,16 @@ void validate_flash_next_decode_state(const FlashNextDecodeStateView& state,
     if (state_slots <= 0) {
         throw std::invalid_argument("Flash-Next state validation requires state_slots > 0");
     }
-    if (!exact_tensor(state.ple_convolution_states, DType::BF16, 10'240, 9, state_slots)) {
+    if (!exact_tensor(state.ple_convolution_states, DType::BF16, geometry::kConcat, 9, state_slots)) {
         throw std::invalid_argument("Flash-Next PLE convolution state view is invalid");
     }
     for (std::size_t i = 0; i < kGdnLayers; ++i) {
         const DType ssm_dtype = state.gdn_ssm_states[i].dtype;
-        if (!exact_tensor(state.gdn_convolution_states[i], DType::BF16, 10'240, 3, state_slots) ||
+        if (!exact_tensor(state.gdn_convolution_states[i], DType::BF16, geometry::kGdnInQkv, 3,
+                     state_slots) ||
             (ssm_dtype != DType::FP32 && ssm_dtype != DType::BF16) ||
-            !exact_tensor(state.gdn_ssm_states[i], ssm_dtype, 128, 128, 48, state_slots)) {
+            !exact_tensor(state.gdn_ssm_states[i], ssm_dtype, geometry::kGdnHeadDim,
+                          geometry::kGdnHeadDim, geometry::kGdnValueHeads, state_slots)) {
             throw std::invalid_argument("Flash-Next GDN state view is invalid");
         }
     }
