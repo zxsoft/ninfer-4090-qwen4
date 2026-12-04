@@ -61,6 +61,11 @@ def _dense_groupwise(model, recipe, vocabulary, gate_up=Q4, *, method=grouped_ab
     _optional(model, recipe, method=method)
     _assign(recipe, "text/token_embedding", vocabulary, method=method)
     _assign(recipe, "text/output_head", vocabulary, method=method)
+    # a_log / dt_bias carry no projection inputs, so the loop below would skip them and they would
+    # keep the checkpoint's fp32 dtype; the engine binds them in BF16.
+    for name in model.parameters:
+        if name.startswith("text/layers/") and name.endswith(("/gdn/a_log", "/gdn/dt_bias")):
+            _assign(recipe, name, "bf16", method=cast_direct)
     for name, parameter in model.parameters.items():
         if not name.startswith("text/layers/") or not parameter.projection:
             continue

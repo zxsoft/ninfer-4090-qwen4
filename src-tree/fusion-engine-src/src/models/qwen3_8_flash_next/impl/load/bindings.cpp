@@ -214,7 +214,15 @@ MoePlan bind_moe(Binder& binder, const std::string& prefix, NumericFormat expert
     // The container is authoritative for every bank, not just ggml blocks.
     gate_up_format = probed_gate_up;
     down_format    = probed_format("experts/down");
-    const auto layout_of = [](NumericFormat format) {
+    // The container declares both the format and the storage layout of each bank; a converted
+    // artifact stores grouped-quantised experts in `row_split_k128_v1`, not in the BF16 layout the
+    // caller's default implies. Read the descriptor when there is one.
+    const auto layout_for = [&](std::string_view suffix, NumericFormat format) -> StorageLayout {
+        if (const auto* descriptor = binder.find(prefix + std::string(suffix))) {
+            if (const auto* tensor = std::get_if<port::TensorDescriptor>(descriptor)) {
+                return tensor->layout;
+            }
+        }
         if (is_gguf(format)) { return kGgufLayout; }
         return format == NumericFormat::NVFP4 ? kExpertLayout : kBf16Layout;
     };
@@ -222,10 +230,10 @@ MoePlan bind_moe(Binder& binder, const std::string& prefix, NumericFormat expert
                                  NumericFormat format) {
         if (retain_experts_on_host) {
             return bind_optional_host(binder, prefix + std::string(suffix), format,
-                                      layout_of(format), shape, enabled);
+                                      layout_for(suffix, format), shape, enabled);
         }
-        return bind_optional_device(binder, prefix + std::string(suffix), format, layout_of(format),
-                                    shape, enabled);
+        return bind_optional_device(binder, prefix + std::string(suffix), format,
+                                    layout_for(suffix, format), shape, enabled);
     };
     const bool experts_gguf = is_gguf(gate_up_format);
     return {

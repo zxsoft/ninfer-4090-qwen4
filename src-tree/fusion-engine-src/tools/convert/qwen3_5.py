@@ -738,11 +738,18 @@ class _Builder:
     def block(self, prefix, source_prefix, store, config, mixer):
         h = config["hidden_size"]
         if getattr(self, "qwen4", False):
+            # Names must be set before the hyper-connection loop below, which derives its sub-tree
+            # from these fields.
+            self.moe_dir = "mlp/"
+            self.shared_dir = "shared_expert/"
+            self.shared_score_name = "shared_expert_gate"
+            self.fused_experts = True
             # Qwen4 mainline: no input/post-attention LayerNorms. Each sub-block is preceded by a
             # hyper-connection (4 streams, low-rank mixer, 4 injection gates).
             concat, lowrank = 4 * h, h // 8
             for sub, src in (("attention", "attn_hyper_connection."), ("moe", "mlp_hyper_connection.")):
-                base = prefix + sub + "/hyper_connection/"
+                sub_dir = getattr(self, "moe_dir", "moe/") if sub == "moe" else sub + "/"
+                base = prefix + sub_dir + "hyper_connection/"
                 self.add(base + "norm", store, source_prefix + src + "hc_norm.weight", (concat,))
                 self.add(base + "input_mix/down", store,
                          source_prefix + src + "input_mix_weight_down.weight", (lowrank, concat))
@@ -755,12 +762,6 @@ class _Builder:
             else:
                 self.gdn(prefix, source_prefix, store, config)
             # The Flash-Next binder addresses the MoE sub-tree as `mlp/`, the Qwen3.5 line as `moe/`.
-            # The Flash-Next binder spells the MoE sub-tree `mlp/` and its shared expert
-            # `shared_expert/`; the Qwen3.5 line uses `moe/` and `shared/`.
-            self.moe_dir = "mlp/"
-            self.shared_dir = "shared_expert/"
-            self.shared_score_name = "shared_expert_gate"
-            self.fused_experts = True
             if "num_experts" in config:
                 self.moe(prefix, source_prefix, store, config)
             else:
