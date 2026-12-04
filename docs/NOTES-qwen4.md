@@ -314,3 +314,38 @@ text/output_head 表示不匹配  → 当前：容器是混合精度，binder �
 容器里有 82 个 `nvfp4` 和 128 个 `nf4_g16_e4m3fn`。4090（sm_89）没有 fp4 张量核心，
 这些张量在 4090 上只能反量化使用（引擎已有 `cpu_expert_nvfp4.h` 这类路径）。
 **真正的 nvfp4 加速是 Blackwell（5090+）专属**，所以即使跑通，4090 上的速度也未必理想。
+
+## 2026-12-05（目标轮 8）：一个战略性结论
+
+轮 5–8 逐层打通装配后，得到的证据指向同一个结论：
+
+**这个下载来的容器对我们的执行图是"有损"的。**
+
+| 缺失项 | 容器 | 我们的执行图需要 | 后果 |
+|---|---|---|---|
+| 词嵌入 | 无（1377 个对象里没有） | `text/token_embedding` {248320,2048} | 只能回退到 output_head，正确性存疑 |
+| 最终混合的 norm | 无（只有 `final_hc/down\|up`） | `hyper_connection/{norm,input_mix/down,input_mix/up}` | 三件套凑不齐，数学上不等价 |
+| 数值格式 | 混合精度（bf16/fp8/nvfp4/nf4） | 每参数写死 BF16/FP8 | 绑定逐项失败 |
+
+而 HF 原始权重这三样**全都有**：
+
+```
+model.language_model.embed_tokens.weight
+model.language_model.hyper_connection_mixer.hc_norm.weight
+（格式由我们的 recipe 决定）
+```
+
+### 因此路线修正
+
+**放弃"适配下载来的容器"，改走自产容器（recipe）。** 理由不是"更优雅"，而是：
+容器本身缺我们的执行图必需的两个张量，硬适配只能靠猜（把 output_head 当 embedding、
+把 norm 当单位阵），猜错了模型会输出乱码，而且无法区分是"格式错"还是"张量错"。
+
+自产容器则三样都从 HF 取，格式由我们定（全 bf16 或 bf16+fp8，避开 4090 不支持的 nvfp4）。
+
+### 下一轮的具体动作
+
+1. 在 `tools/convert/official_recipes.py` 加 `qwen4_35b_a3b`，按
+   `docs/NOTES-qwen4.md` 里那张 HF→binder 映射表写，格式用 BF16（先跑通再谈量化）。
+2. 用 `python3 -m tools.convert --recipe qwen4_35b_a3b` 产出容器。
+3. 用 Qwen4 几何的引擎加载，跑生成。
