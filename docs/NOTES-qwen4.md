@@ -1344,3 +1344,23 @@ A. `compute-sanitizer --tool racecheck` / `--tool initcheck` 定位竞态；
 B. **架构绕开**：让专家全常驻显存（需减小池或改用更小的转换粒度），
    彻底不走 host staging —— 24 GB 当前装不下 22 GiB 权重 + 专家池，
    可考虑把专家权重换成更激进的量化（NVFP4 已是最紧）或降低 staging 需求。
+
+## 第 180 轮：悬垂指针假设被证伪（该路径根本不执行）
+
+`serve_job_y_plane()` 的唯一调用点在 2598 行，位于
+`if (serve_forward) { ... }` 分支内；而 `serve_forward` 的判定要求
+`gate_up.columns == 2'560`（Flash-Next），Qwen4 的该值为 2'048，
+所以**整个 host-serve 面在 Qwen4 上从不执行**，包括 `serve_job_y` 的
+按需 realloc。上一轮的假设因此不成立。
+
+同时也说明：`NINFER_FLASH_NEXT_CPU_EXPERT_SERVE` 系列开关同样是空操作，
+这解释了之前"关掉 serve 仍然崩溃"。
+
+### 因此崩溃只可能来自 **landing-only** 路径
+
+即每层：expert ids 的 D2H、landing 拷贝、以及 `cudaStreamSynchronize`。
+下一步只需盯住这条路径上的 host/device 交互：
+- ids D2H 的目标缓冲尺寸 vs `paths`
+- landing 的目标缓冲（`pinned landing`）尺寸 vs 实际拷贝量
+这两者若有一处按 Flash-Next 的 10 / 48 路径数分配，而 Qwen4 是 8+1=9 或
+32 个 expert，就会越界。
