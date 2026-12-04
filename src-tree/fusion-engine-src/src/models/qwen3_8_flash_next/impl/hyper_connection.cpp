@@ -130,6 +130,17 @@ void flash_next_hyper_mix(const Tensor& hidden, const HyperMixerWeights& weights
         throw std::invalid_argument("Flash-Next hyper mixer received invalid weights");
     }
     flash_next_hyper_mix_launch(hidden, weights, scratch, block_input, stream);
+    if (std::getenv("NINFER_DEBUG_SYNC") != nullptr) {
+        // Bisect helper: force a device-wide sync at the end of every decode round so a fault from
+        // the round's tail surfaces here instead of at the next round's first stream sync.
+        const cudaError_t e = cudaDeviceSynchronize();
+        if (e != cudaSuccess) {
+            std::fprintf(stderr, "[sync-round] mixer end fault: %s\n", cudaGetErrorString(e));
+            std::fflush(stderr);
+            std::abort();
+        }
+        std::fprintf(stderr, "[sync-round] ok tokens=%d\n", hidden.ne[1]);
+    }
 }
 
 } // namespace ninfer::models::qwen3_8_flash_next::detail
