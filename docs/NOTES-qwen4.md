@@ -1461,3 +1461,20 @@ stream_offset = stream*kHidden、in_stream = hidden + token*kConcat + stream_off
 两者都属于"轮次边界的状态管理"，与"位置漂移 + memcheck 干净"吻合。
 建议下一轮直接打印第 2 轮开始时的 `source_slots` / `destination_slots` /
 `active_blocks` / `table_rows`，并与第 1 轮对照。
+
+## 第 188 轮：MoE 路由内核核对——无 Flash-Next 残留
+
+核对 `moe_route.cu`：
+- `kFlashNextRouteDecodeMaxTokens = 8`（decode 宽度上限，Qwen4 单 token 远小于它，无影响）
+- 门控行用 `kExperts`（而非硬编码 512）：`row < kExperts ? router + row*kHidden : shared_gate`
+- `kStepsPerThread = kHidden / kLegacyThreads`（geometry 派生）
+- 注释里的 512/513 都是 Flash-Next 的说明文字，不是代码
+
+**该内核在 Qwen4 几何下没有常量问题。**
+
+### 当前唯一活跃线索
+
+崩溃稳定出现在"第 1 轮 final mixer 之后、第 2 轮开始"，
+两种运行模式的报错位置不同（conv 内核 / staging 同步），memcheck 干净。
+下一步仍是：对比第 1 轮与第 2 轮的 `source_slots` / `destination_slots` /
+`active_blocks` / `table_rows`，定位轮次边界的状态差异。
