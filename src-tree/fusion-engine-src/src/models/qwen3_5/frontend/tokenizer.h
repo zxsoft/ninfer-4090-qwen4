@@ -158,6 +158,10 @@ private:
     std::vector<bool> special_token_ids_;
     std::unordered_map<std::string, int> vocab_token_to_id_;
     BpeMergeTable bpe_merge_rules_;
+    // Qwen4 mainline: no merge table; each pre-token resolves to the longest vocabulary
+    // prefix (see append_longest_match_ids in tokenizer.cpp).
+    bool ignore_merges_ = false;
+    std::size_t max_vocab_token_len_ = 0;
     std::array<int, 256> byte_token_ids_{};
     std::vector<AddedToken> added_tokens_;
     std::array<std::vector<std::size_t>, 256> added_token_candidates_;

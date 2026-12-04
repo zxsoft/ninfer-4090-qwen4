@@ -73,7 +73,8 @@ void validate_pipeline(const Json& root, const Json& model) {
     for (const char* field : {"continuing_subword_prefix", "end_of_word_suffix"}) {
         require(!model.contains(field) || model[field].is_null() || model[field] == "", field);
     }
-    require(model.value("ignore_merges", Json(false)) == false, "model.ignore_merges");
+    // ignore_merges: the Qwen4 mainline tokenizer ships no merge table at all and resolves
+    // every pre-token by its longest vocabulary prefix (append_longest_match_ids).
 }
 
 struct VocabMetadata {
@@ -597,6 +598,61 @@ std::array<int, 256> load_byte_token_ids(const std::unordered_map<std::string, i
     return ids;
 }
 
+
+// Longest-prefix vocabulary lookup, the encoding model the Qwen4 mainline tokenizer declares
+// ("ignore_merges": true, no merge table). Each pre-token is byte-level encoded once; from every
+// position the longest vocabulary entry that starts there wins, and a byte with no entry falls
+// back to its byte symbol.
+bool append_longest_match_ids(std::vector<int>& ids, std::string_view normalized,
+                              const std::unordered_map<std::string, int>& vocab,
+                              const std::array<int, 256>& byte_token_ids,
+                              std::size_t max_enc_len, std::size_t max_tokens,
+                              std::vector<std::size_t>* token_ends = nullptr) {
+    if (normalized.empty()) { return true; }
+    static const std::array<std::string, 256> byte_encoder = build_byte_level_encoder();
+    for (std::size_t begin = 0; begin < normalized.size();) {
+        const std::size_t end = qwen_word_end(normalized, begin);
+        const std::string_view word(normalized.data() + begin, end - begin);
+        std::string enc;
+        std::vector<std::size_t> enc_begin(word.size() + 1, 0);
+        enc.reserve(word.size() + 8);
+        for (std::size_t i = 0; i < word.size(); ++i) {
+            enc_begin[i] = enc.size();
+            enc += byte_encoder[static_cast<unsigned char>(word[i])];
+        }
+        enc_begin[word.size()] = enc.size();
+        for (std::size_t pos = 0; pos < enc.size();) {
+            if (ids.size() == max_tokens) { return false; }
+            int id                = -1;
+            std::size_t take      = 0;
+            const std::size_t limit = std::min(max_enc_len, enc.size() - pos);
+            for (std::size_t len = limit; len > 0; --len) {
+                const auto found = vocab.find(enc.substr(pos, len));
+                if (found != vocab.end()) {
+                    id   = found->second;
+                    take = len;
+                    break;
+                }
+            }
+            if (id < 0) {
+                // No entry starts here: emit the byte symbol of the raw byte at this position.
+                const std::size_t raw = static_cast<std::size_t>(
+                    std::upper_bound(enc_begin.begin(), enc_begin.end(), pos) -
+                    enc_begin.begin() - 1);
+                take = enc_begin[raw + 1] - pos;
+                if (take == 0) { take = 1; }
+                id = byte_token_ids[static_cast<unsigned char>(word[std::min(raw, word.size() - 1)])];
+                if (id < 0) { return false; }
+            }
+            ids.push_back(id);
+            pos += take;
+            if (token_ends != nullptr) { token_ends->push_back(begin + (pos == enc.size() ? word.size() : static_cast<std::size_t>(std::upper_bound(enc_begin.begin(), enc_begin.end(), pos) - enc_begin.begin() - 1))); }
+        }
+        begin = end;
+    }
+    return true;
+}
+
 bool append_normalized_bpe_ids(std::vector<int>& ids, std::string_view normalized,
                                const BpeMergeTable& merge_rules,
                                const std::array<int, 256>& byte_token_ids, std::size_t max_tokens,
@@ -691,7 +747,10 @@ struct IndexedByteBoundary {
 bool append_ordinary_text(BoundaryEncodedText& encoded, std::string_view text,
                           std::size_t text_offset, std::span<const IndexedByteBoundary> boundaries,
                           const BpeMergeTable& merge_rules,
-                          const std::array<int, 256>& byte_token_ids, std::size_t max_tokens) {
+                          const std::array<int, 256>& byte_token_ids, std::size_t max_tokens,
+                          bool ignore_merges,
+                          const std::unordered_map<std::string, int>& vocab_token_to_id,
+                          std::size_t max_vocab_token_len) {
     const std::size_t token_base = encoded.input_ids.size();
     if (text.empty()) {
         for (const IndexedByteBoundary boundary : boundaries) {
@@ -710,9 +769,16 @@ bool append_ordinary_text(BoundaryEncodedText& encoded, std::string_view text,
     std::vector<std::size_t> token_ends;
     std::vector<BpeWordEnd> word_ends;
     if (has_internal_boundary) { token_ends.reserve(normalized.size()); }
-    if (!append_normalized_bpe_ids(encoded.input_ids, normalized, merge_rules, byte_token_ids,
-                                   max_tokens, has_internal_boundary ? &token_ends : nullptr,
-                                   has_internal_boundary ? &word_ends : nullptr)) {
+    if (ignore_merges) {
+        if (!append_longest_match_ids(encoded.input_ids, normalized, vocab_token_to_id,
+                                      byte_token_ids, max_vocab_token_len, max_tokens,
+                                      has_internal_boundary ? &token_ends : nullptr)) {
+            return false;
+        }
+    } else if (!append_normalized_bpe_ids(encoded.input_ids, normalized, merge_rules,
+                                          byte_token_ids, max_tokens,
+                                          has_internal_boundary ? &token_ends : nullptr,
+                                          has_internal_boundary ? &word_ends : nullptr)) {
         return false;
     }
     const std::size_t token_end = encoded.input_ids.size();
@@ -833,7 +899,15 @@ Tokenizer::Tokenizer(TokenizerResources resources) {
                 decode_byte_level_token(decoded_token_bytes_[index], static_cast<int>(index));
         }
     }
-    bpe_merge_rules_        = load_bpe_merge_rules(model, tokenizer_label, vocab_token_to_id_);
+    ignore_merges_          = model.value("ignore_merges", Json(false)) == true;
+    if (ignore_merges_) {
+        // No merge table in this mode; the longest vocabulary prefix decides every pre-token.
+        for (const auto& [token, unused_id] : vocab_token_to_id_) {
+            max_vocab_token_len_ = std::max(max_vocab_token_len_, token.size());
+        }
+    } else {
+        bpe_merge_rules_ = load_bpe_merge_rules(model, tokenizer_label, vocab_token_to_id_);
+    }
     byte_token_ids_         = load_byte_token_ids(vocab_token_to_id_);
     default_stop_token_ids_ = load_default_stop_token_ids(resources.generation_config_json);
 }
@@ -880,7 +954,8 @@ BoundaryEncodedText Tokenizer::encode_with_boundaries(
             append_ordinary_text(encoded, text.substr(begin, end - begin), begin,
                                  std::span<const IndexedByteBoundary>(boundaries)
                                      .subspan(boundary_cursor, request_end - boundary_cursor),
-                                 bpe_merge_rules_, byte_token_ids_, options.max_tokens);
+                                 bpe_merge_rules_, byte_token_ids_, options.max_tokens,
+                                 ignore_merges_, vocab_token_to_id_, max_vocab_token_len_);
         boundary_cursor = request_end;
         return complete;
     };
