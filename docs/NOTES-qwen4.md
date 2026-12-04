@@ -1607,3 +1607,13 @@ error: free memory was not given for every device in the plan
 
 即该模式需要额外提供每台设备的空闲显存。若能补上这个参数并跑通，
 它会绕过当前的单卡执行路径，可作为**验证"故障是否与单卡路径绑定"**的对照实验。
+
+## 第 201 轮：`landed.resize()` 只在校验路径
+
+`expert_staging.cpp:818` 的 `landed.resize(...)` 位于 `check()` 分支
+（`NINFER_FLASH_NEXT_EXPERTS_VERIFY` 打开时才执行），正常运行不走该路径，
+因此不构成零拷贝指针失效的来源。
+
+本轮无新增可用线索。结合第 195–201 轮，所有"配置/缓冲重分配"类的假设
+都已排除；剩下的必须是代码路径上的**实际越界写**，需要 `racecheck`
+或逐层指针快照才能定位。
