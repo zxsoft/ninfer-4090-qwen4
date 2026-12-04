@@ -133,3 +133,45 @@ error: missing logical parameter text/final_norm
 分支保留：`feat/qwen4-moe`，3 个提交，全部是可以独立成立的修复
 （config 宽松解析、layer_type 别名、rope 成员、null normalizer、ignore_merges 分词）。
 其中 ignore_merges 那条对任何 Qwen4 主线模型都用得上。
+
+## 2026-12-04 深夜：schema 差异的本质（决定性结论）
+
+对比「容器里的参数名」与「我们 binder 要的参数名」，发现差异不在命名，在**张量粒度**：
+
+| 位置 | 容器（qwen4_moe_v1） | 我们 binder（Flash-Next 线） |
+|---|---|---|
+| 词嵌入 | 无 `text/token_embedding`（在 resources/别处） | `text/token_embedding` |
+| 最终混合 | `text/final_hc/{down,up}`（2 个张量，无 norm） | `text/hyper_connection/{norm, input_mix/down, input_mix/up}`（3 个） |
+| GDN 投影 | `gdn/{query,key,value,z,a_projection,b_projection,output}` 拆开 | `attention/qkv` 融合形式 |
+| QSA 层 | `attention/{query,key,value,output,output_gate,index_query,index_key}` | `attention/{qkv,output,...}` |
+| HC | 层内 `attention_hc` / `moe_hc`，各 `{down,inject,up}` | 同结构（这部分能对上） |
+
+容器 text 层参数共 842 个（40 层 × 约 21 个），MTP 走 `mtp/*`，DFlash2 走 `proposal/head`。
+
+**结论：容器是给「新一代 binder」导出的，张量拆分方式都不同（融合 vs 拆分、有无 norm）。
+逆向它等于重写一遍 binder，不能再靠改名糊过去。**
+
+### 因此正确路径是「自产容器」（用户提出的思路）
+
+转换器在本仓（`tools/convert/`），recipe 决定「把 HF 权重写到哪些逻辑参数名下」。
+用它给 Qwen4 写 recipe，就能**按我们自己 binder 的名字**产出容器 —— 不再逆向别人的 schema。
+
+但前提仍是：
+
+1. binder 的形状表要从 config 读（现在写死 `{512,1280,2560}`）—— 等同于几何参数化
+2. 执行层要支持 40 层 / 2048 hidden / 256 专家
+3. 最终混合：Qwen4 的 `final_hc` 只有 down/up，没有 norm —— 要确认 Flash-Next 的
+   `hyper_connection` 三件套能否退化成两件套（`norm` 是否可为单位阵）
+
+### 下一步（按依赖顺序）
+
+- [ ] A. 查 `hyper_connection` 的 `norm` 与 `input_mix` 语义，确认能否用 down/up 表达
+- [ ] B. 把 bindings.cpp 的形状表改为从 config 读（geometry 参数化第一步）
+- [ ] C. 写 `qwen4_35b_a3b` recipe（照 `qwen3_6_35b_a3b_nvfp4` 改）
+- [ ] D. 用自产容器跑通生成，测 tok/s
+
+### 附：容器身份
+
+- `identity.model_id` 不是 `qwen3.8-flash-next`，所以 `model_instance.cpp` 落到了 Qwen3.5 分支
+  （`assemble_fusion`），这是最初报 `text/final_norm` 的直接原因。
+- 即使把 model_id 改成 Flash-Next，也会在 binder 的形状/命名上失败（上表）。
