@@ -1389,3 +1389,26 @@ host 侧尺寸均已核对（超配且自洽）。
    以确认是否与 staging 的槽位复用有关；
 3. 或把 `TEXT_DECODE` 阶段的 expert staging 换成"全部常驻 + 不做 landing"，
    用更小的 `--max-file-bytes` 或更强的专家量化腾出显存。
+
+## 第 183 轮：initcheck 找到第二处未初始化读
+
+修掉 `repeat_embedding_kernel` 的 2'560 之后，initcheck 仍报：
+
+```
+64 x <unnamed>::group_norm_prefill_kernel   未初始化读
+```
+
+即 mixer 的 prefill norm 内核读到未初始化的 `hidden`。
+
+`group_norm_prefill_kernel` 内的索引已全部是 kConcat/kHidden（stream = tid/64、
+stream_offset = stream*kHidden、in_stream = hidden + token*kConcat + stream_offset），
+**说明不是它自己算错，而是它读的 `hidden`（hyper_hidden）里有未被写入的区域**。
+
+结合已知事实：decode 的 40 层循环里，第 38/39 层之后 hyper_hidden 是 NaN 源头；
+而这里 prefill 阶段就读到未初始化 —— 两者可能同源：**hyper_hidden 的某一段
+（很可能是最后一个 token 或最后一个 stream）从未被任何写入覆盖**。
+
+下一步：在两处直接比较 ——
+1. `repeat_embedding_to_hyper_streams` 之后（应覆盖全部 kConcat×batch）
+2. 第 1 层 PLE 注入之后
+看哪一步之后缓冲仍有未初始化区域。
