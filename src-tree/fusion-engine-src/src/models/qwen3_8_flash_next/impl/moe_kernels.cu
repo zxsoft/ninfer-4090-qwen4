@@ -28,16 +28,18 @@ namespace ninfer::models::qwen3_8_flash_next::detail {
 namespace {
 
 using Activation2560Geometry = ops::detail::Nvfp4ActivationGeometry<geometry::kHidden>;
-using Activation640Geometry  = ops::detail::Nvfp4ActivationGeometry<640>;
+using ActivationMoeInterGeometry =
+    ops::detail::Nvfp4ActivationGeometry<geometry::kMoeInter>;
 
-using GateGeometry = ops::detail::Nvfp4GemvGeometry<1'280, geometry::kHidden>;
+using GateGeometry =
+    ops::detail::Nvfp4GemvGeometry<2 * geometry::kMoeInter, geometry::kHidden>;
 using GateSchedule =
     ops::detail::Nvfp4GemvSchedule<8, 2, 16, 4, ops::detail::Nvfp4ScaleAccess::Direct,
                                    ops::detail::Nvfp4CodeCache::Default, 1>;
-using DownGeometry = ops::detail::Nvfp4GemvGeometry<geometry::kHidden, 640>;
+using DownGeometry = ops::detail::Nvfp4GemvGeometry<geometry::kHidden, geometry::kMoeInter>;
 
 constexpr int kHidden       = geometry::kHidden;
-constexpr int kIntermediate = 640;
+constexpr int kIntermediate = geometry::kMoeInter;
 constexpr int kTopK         = geometry::kExpertTopK;   // 10 / 8
 constexpr int kPaths        = kTopK + 1;
 constexpr int kDownWarps    = 8;
@@ -2338,8 +2340,8 @@ void flash_next_moe_kernels_launch(const Tensor& input, const MoeWeights& weight
 
             // 5. Quantize intermediate activations -> NVFP4
             const int down_act_rows = tokens * kPaths;
-            const int down_act_tasks = down_act_rows * Activation640Geometry::kGroupsPerRow;
-            ops::detail::nvfp4_w4a4_quantize_kernel<Activation640Geometry>
+            const int down_act_tasks = down_act_rows * ActivationMoeInterGeometry::kGroupsPerRow;
+            ops::detail::nvfp4_w4a4_quantize_kernel<ActivationMoeInterGeometry>
                 <<<(down_act_tasks + kActThreads - 1) / kActThreads, kActThreads, 0, stream>>>(
                     static_cast<const __nv_bfloat16*>(workspace.activations.data),
                     static_cast<std::uint8_t*>(workspace.down_act_codes.data),
