@@ -97,7 +97,7 @@ Package::WeightsProfile Package::resolve_weights(const artifact::ArtifactIdentit
     // identity at all. The per-tensor numeric formats are read from the binder's descriptors, so the
     // profile only seeds defaults: reuse the nearest one until a mainline profile exists.
     if (identity.model_id.empty() || identity.model_id.find("qwen4") != std::string::npos ||
-        identity.model_id == "Qwen4MoeForCausalLM") {
+        identity.model_id == "Qwen4MoeForCausalLM" || identity.model_id == "artifact") {
         return WeightsProfile::MixedNvfp4Fp8PleInt4;
     }
     throw std::runtime_error("artifact identity '" + identity.model_id + "/" + identity.weights_id +

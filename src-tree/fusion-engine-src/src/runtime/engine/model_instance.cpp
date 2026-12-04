@@ -825,7 +825,8 @@ ConstructedModel construct_model(const EngineOptions& options, DeviceContext& de
         // Self-produced Qwen4 artifacts normalize their config to the Qwen3.5 family, so the
         // architecture name alone is not decisive. The final hyper-connection mixer is: only the
         // Qwen4Exp line has one, where the Qwen3.5 line has a plain `text/final_norm`.
-        qwen4_family = directory.object_index.count("text/hyper_connection/norm") > 0;
+        qwen4_family = directory.bindings.count("text/hyper_connection/norm") > 0 ||
+                       directory.object_index.count("text/hyper_connection/norm") > 0;
         if (!qwen4_family) {
             const auto& names = directory.component("text").config.at("architectures");
             qwen4_family = names.is_array() && names.size() == 1 &&
