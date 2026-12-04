@@ -1,6 +1,7 @@
 ﻿#include "models/qwen3_8_flash_next/impl/qsa_indexer.h"
 
 #include "ninfer/ops/linear.h"
+#include "models/qwen3_8_flash_next/impl/geometry.h"
 
 #include "core/layout.h"
 #include "models/qwen3_8_flash_next/impl/qsa_indexer_kernels.h"
@@ -58,12 +59,14 @@ void flash_next_qsa_indexer_decode(const Tensor& input, const AttentionWeights& 
     const std::int32_t logical_pages = cache.block_tables.ne[0];
     if (maximum_blocks <= 0 || maximum_blocks > 65'536 || active_blocks < 0 ||
         active_blocks > maximum_blocks || logical_pages < (maximum_blocks + 63) / 64 ||
-        !exact_tensor(input, DType::BF16, 2'560, batch) || batch < 1 || batch > 8 ||
-        !exact_bf16_weight(weights.indexer_query_key, 640, 2'560) ||
-        !exact_tensor(weights.indexer_query_norm, DType::BF16, 128) ||
-        !exact_tensor(weights.indexer_key_norm, DType::BF16, 128) ||
+        !exact_tensor(input, DType::BF16, geometry::kHidden, batch) || batch < 1 || batch > 8 ||
+        !exact_bf16_weight(weights.indexer_query_key, geometry::kIndexerWidth,
+                               geometry::kHidden) ||
+        !exact_tensor(weights.indexer_query_norm, DType::BF16, geometry::kIndexerHeadDim) ||
+        !exact_tensor(weights.indexer_key_norm, DType::BF16, geometry::kIndexerHeadDim) ||
         !exact_tensor(token_indices, DType::I32, batch) ||
-        !exact_tensor(mrope_positions, DType::I32, batch, 3) ||
+        !(exact_tensor(mrope_positions, DType::I32, batch, 3) ||
+          exact_tensor(mrope_positions, DType::I32, batch, 3, 1)) ||
         !exact_tensor(table_rows, DType::I32, batch) ||
         !exact_tensor(source_state_slots, DType::I32, batch) ||
         !exact_tensor(destination_state_slots, DType::I32, batch) ||
@@ -107,9 +110,10 @@ void flash_next_qsa_indexer_prefill_chunk(
     if (maximum_blocks <= 0 || maximum_blocks > 65'536 ||
         logical_pages < (maximum_blocks + 63) / 64 ||
         !exact_tensor(input, DType::BF16, 2'560, tokens) || tokens <= 0 ||
-        !exact_bf16_weight(weights.indexer_query_key, 640, 2'560) ||
-        !exact_tensor(weights.indexer_query_norm, DType::BF16, 128) ||
-        !exact_tensor(weights.indexer_key_norm, DType::BF16, 128) ||
+        !exact_bf16_weight(weights.indexer_query_key, geometry::kIndexerWidth,
+                               geometry::kHidden) ||
+        !exact_tensor(weights.indexer_query_norm, DType::BF16, geometry::kIndexerHeadDim) ||
+        !exact_tensor(weights.indexer_key_norm, DType::BF16, geometry::kIndexerHeadDim) ||
         !exact_tensor(token_indices, DType::I32, tokens) || table_row < 0 ||
         table_row >= cache.block_tables.ne[1] || source_state_slot < 0 ||
         source_state_slot >= cache.raw_keys.ne[2] || destination_state_slot < 0 ||

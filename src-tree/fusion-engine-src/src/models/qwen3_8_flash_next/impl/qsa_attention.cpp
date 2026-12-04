@@ -100,14 +100,15 @@ void flash_next_qsa_attention_decode(const Tensor& input, const AttentionWeights
                                      cudaStream_t stream) {
     const std::int32_t batch = input.ne[1];
     const auto key_dt = cache.key_pages.dtype;
-    if (!exact_tensor(input, DType::BF16, 2'560, batch) || batch < 1 || batch > 8 ||
-        !exact_tensor(output, DType::BF16, 2'560, batch) ||
-        !exact_tensor(weights.query_norm, DType::BF16, 256) ||
-        !exact_tensor(weights.key_norm, DType::BF16, 256) ||
+    if (!exact_tensor(input, DType::BF16, geometry::kHidden, batch) || batch < 1 || batch > 8 ||
+        !exact_tensor(output, DType::BF16, geometry::kHidden, batch) ||
+        !exact_tensor(weights.query_norm, DType::BF16, geometry::kHeadDim) ||
+        !exact_tensor(weights.key_norm, DType::BF16, geometry::kHeadDim) ||
         !exact_projection_weight(weights.query_gate_key_value, geometry::kQsaQkvFused, geometry::kHidden) ||
         !exact_projection_weight(weights.output, geometry::kHidden, geometry::kQsaOut) ||
         !exact_tensor(token_indices, DType::I32, batch) ||
-        !exact_tensor(mrope_positions, DType::I32, batch, 3) ||
+        !(exact_tensor(mrope_positions, DType::I32, batch, 3) ||
+          exact_tensor(mrope_positions, DType::I32, batch, 3, 1)) ||
         !exact_tensor(table_rows, DType::I32, batch) ||
         !exact_tensor(selected_blocks, DType::I32, 512, batch) ||
         !exact_tensor(selected_counts, DType::I32, batch) ||
@@ -147,8 +148,8 @@ void flash_next_qsa_attention_prefill_chunk(
     const auto key_dt = cache.key_pages.dtype;
     if (tokens <= 0 || !exact_tensor(input, DType::BF16, 2'560, tokens) ||
         !exact_tensor(output, DType::BF16, 2'560, tokens) ||
-        !exact_tensor(weights.query_norm, DType::BF16, 256) ||
-        !exact_tensor(weights.key_norm, DType::BF16, 256) ||
+        !exact_tensor(weights.query_norm, DType::BF16, geometry::kHeadDim) ||
+        !exact_tensor(weights.key_norm, DType::BF16, geometry::kHeadDim) ||
         !exact_projection_weight(weights.query_gate_key_value, geometry::kQsaQkvFused, geometry::kHidden) ||
         !exact_projection_weight(weights.output, geometry::kHidden, geometry::kQsaOut) ||
         !exact_tensor(token_indices, DType::I32, tokens) ||
