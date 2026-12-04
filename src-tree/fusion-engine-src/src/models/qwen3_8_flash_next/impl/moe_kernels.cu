@@ -653,7 +653,7 @@ __global__ __launch_bounds__(256, 4) void flash_next_moe_prefill_gate_up_kernel(
         const float inv_divisor = 1.0F / expert_divisors[expert];
 
         // 1. Cooperative coalesced scale staging for 16 rows x 40 tiles = 640 tasks
-        for (int task = tid; task < 640; task += 256) {
+        for (int task = tid; task < kIntermediate; task += 256) {
             const int tile     = task >> 4;
             const int r        = task & 15;
             const int is_up    = r >= 8 ? 1 : 0;
@@ -1443,7 +1443,7 @@ __global__ __launch_bounds__(256, 4) void flash_next_moe_prefill_down_kernel(
 
     constexpr int kBatch = 4;
     __shared__ uint4 s_act[kBatch][80];            // 5.12 KB
-    __shared__ std::uint8_t s_down_scales[16][40]; // 640 bytes
+    __shared__ std::uint8_t s_down_scales[16][kIntermediate / 16]; // kIntermediate bytes
 
     for (int act_idx = static_cast<int>(blockIdx.y); act_idx < total_active; act_idx += static_cast<int>(gridDim.y)) {
         const int expert      = active_experts[act_idx];
