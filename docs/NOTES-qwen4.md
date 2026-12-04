@@ -823,3 +823,21 @@ GDN 槽位）出问题。
    conv state 的 bad 计数 —— 确认是状态读到 NaN 还是 kernel 计算产生 NaN；
 2. 若状态为 NaN，检查 prefill 是否只为前 29 个 GDN 层写了 conv/ssm 状态
    （例如 prefill 的 GDN 循环上界或 slot 长度用了 29 / kGdnLayers-1）。
+
+## 第 154 轮：GDN 解码路径的字面量排查
+
+核对结果：
+
+- `text_decode_state.h`: `std::array<Tensor, kGdnLayers> gdn_convolution_states` —— 30 项 ✓
+- `runtime_state.cpp` 按 `kGdnLayers` 循环分配 conv/ssm ✓
+- `gdn.cpp:82` 仍用 `gated_delta_net_workspace_capacity_bytes(16, 48, ...)`，
+  第二个参数是 Flash-Next 的 value heads（48），Qwen4 是 32。
+  **这只是 workspace 容量（偏大是安全的）**，但若下游 kernel 用 48 做 stride、
+  而张量按 32 分配，就会错位 —— 待验证。
+
+尚未判定第 38 层 GDN 为何在干净输入上产出 NaN。
+下一步最直接：在 `flash_next_gdn_decode` 入口打印 `gdn_idx`、`source_slot`、
+`destination_slot`，以及该层 conv/ssm 状态的 bad 计数。
+若状态有 NaN → prefill 未写满 30 层状态；
+若状态干净 → 是 decode kernel 在 value_heads=32 下的 stride 问题
+（对照 gdn.cpp:82 的 48）。
