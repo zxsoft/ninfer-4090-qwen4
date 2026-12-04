@@ -855,6 +855,37 @@ void flash_next_text_prefill_chunk(const TextModelView& model, const Tensor& emb
         // MLP hyper inject
         flash_next_hyper_inject(round_ws.block_output, round_ws.hyper_scratch.injection,
                                 round_ws.hyper_hidden, stream);
+        if (std::getenv("NINFER_DEBUG_SAMPLE") != nullptr && layer == 0) {
+            const auto rep2 = [&](const char* label, const void* data, std::size_t n, bool fp32) {
+                if (fp32) {
+                    std::vector<float> host(n);
+                    cudaMemcpyAsync(host.data(), data, n * sizeof(float), cudaMemcpyDeviceToHost, stream);
+                    cudaStreamSynchronize(stream);
+                    std::size_t bad = 0; float lo = 0.0F, hi = 0.0F; std::size_t fin = 0;
+                    for (std::size_t i = 0; i < n; ++i) {
+                        if (!std::isfinite(host[i])) { ++bad; continue; }
+                        if (fin == 0) { lo = hi = host[i]; } else { lo = std::min(lo, host[i]); hi = std::max(hi, host[i]); }
+                        ++fin;
+                    }
+                    std::fprintf(stderr, "[inj] %s n=%zu lo=%.4f hi=%.4f bad=%zu\n", label, n, lo, hi, bad);
+                } else {
+                    std::vector<std::uint16_t> host(n);
+                    cudaMemcpyAsync(host.data(), data, n * sizeof(std::uint16_t), cudaMemcpyDeviceToHost, stream);
+                    cudaStreamSynchronize(stream);
+                    std::size_t bad = 0; float lo = 0.0F, hi = 0.0F; std::size_t fin = 0;
+                    for (std::size_t i = 0; i < n; ++i) {
+                        const std::uint32_t bits = static_cast<std::uint32_t>(host[i]) << 16U;
+                        float v = 0.0F; std::memcpy(&v, &bits, sizeof(v));
+                        if (!std::isfinite(v)) { ++bad; continue; }
+                        if (fin == 0) { lo = hi = v; } else { lo = std::min(lo, v); hi = std::max(hi, v); }
+                        ++fin;
+                    }
+                    std::fprintf(stderr, "[inj] %s n=%zu lo=%.4f hi=%.4f bad=%zu\n", label, n, lo, hi, bad);
+                }
+            };
+            rep2("gates", round_ws.hyper_scratch.injection.data, 4u * 1u, true);
+            rep2("hidden_before", round_ws.hyper_hidden.data, 8192u, false);
+        }
         stage_ledger_record(stream, FlashNextStageId::Hyper_InjectMlp);
         emit_state(prefix + "hyper_after_mlp", round_ws.hyper_hidden);
         if (std::getenv("NINFER_DEBUG_SAMPLE") != nullptr) {
