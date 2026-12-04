@@ -442,3 +442,28 @@ Qwen/Qwen4-35B-A3B 根目录：
    转换器/工具里，可能在 `tools/convert/resources.py` 或上游 GPT 包）
 2. 若没有，就用 `tokenizers` 库从 tiktoken.model 构造一个等价 tokenizer.json
 3. 源权重：需要 ~70 GB bf16 safetensors（磁盘 210 GB 空闲）
+
+## 2026-12-05（目标轮 12）：分词器可以从容器里"回收"
+
+转换器没有 tiktoken 支持（`tools/convert/sources/` 只有 safetensors / gguf / compressed_tensors），
+但容器里那份 13 MB 的 `resource/text/tokenizer.json` 就是同一个模型的 HF 分词器，
+可以直接回收给自产容器用（CLI 有 `--resource ROLE=PATH`）。
+
+容器布局（实测）：
+
+```
+偏移 0      NINFER 魔数 + 版本 + 16 字节校验
+偏移 32     header JSON（1,645,090 字节，含 components / objects / parameters）
+偏移 ~1.65M payload 起点（前面有空格填充）
+对象 resource/text/tokenizer.json：offset 0, bytes 13,305,274（相对 payload 起点）
+```
+
+回收脚本的骨架已验证（读 header、定位 payload 起点），但切片对齐还差一步：
+按 1,645,122 起的 13,305,274 字节解析到 11.27 MB 处失败，说明 payload 基址还要加一段
+对齐/填充。下轮用 header 里的 `files`/`payload_base` 字段（或试探 4096 对齐）确定。
+
+### 另一个选择
+
+如果回收太绕，可用 HF 的 `tiktoken.model` + `tokenizers` 库自己构造一份等价
+tokenizer.json（标准做法：byte-level BPE，vocab 取自 tiktoken ranks，merges 为空，
+`ignore_merges: true` —— 这正是我们 engine 已支持的模式）。
