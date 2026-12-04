@@ -467,3 +467,39 @@ Qwen/Qwen4-35B-A3B 根目录：
 如果回收太绕，可用 HF 的 `tiktoken.model` + `tokenizers` 库自己构造一份等价
 tokenizer.json（标准做法：byte-level BPE，vocab 取自 tiktoken ranks，merges 为空，
 `ignore_merges: true` —— 这正是我们 engine 已支持的模式）。
+
+## 2026-12-05（目标轮 13）：分词器回收成功，转换器与 Qwen4 的源名天然对齐
+
+### payload 基址规律（已确定）
+
+```
+payload_base = align_up(32 + header_json_size, 4096)
+本容器: align_up(1645122, 4096) = 1646592  ✓
+此后 13,305,274 字节就是 resource/text/tokenizer.json，可完整解析
+```
+
+回收脚本已跑通，得到 18 MB 的合法 tokenizer.json，用
+`--resource tokenizer.json=/tmp/q4_tok.json` 喂给转换器。
+
+### 关键结论：不需要写 qwen4.py
+
+喂进分词器后再跑，转换器报的是：
+
+```
+missing source tensor 'model.language_model.layers.0.linear_attn.in_proj_qkv.weight'
+```
+
+**它要的源张量名，与 Qwen4 仓库里的真实张量名逐字一致。**
+
+这说明 `qwen3_5.py` 的源名推导（`text_prefix + "layers.N.linear_attn.in_proj_qkv.weight"`）
+对 Qwen4 天然成立——轮 9/10 担心的"源名映射"根本不存在。
+
+参数图也已经枚举出来了（`text/layers/0/gdn/query,key,value,z` 四个参数对应一个融合源张量），
+说明拆分/融合逻辑也直接复用。
+
+### 现在唯一的阻塞：源权重
+
+需要 `Qwen/Qwen4-35B-A3B` 的 33 个 safetensors 分片（约 127 GB bf16）。
+磁盘 210 GB 空闲，够（127 + 33 产物 ≈ 160 GB）。
+
+下轮：后台下载权重 → 转换 → 加载。
