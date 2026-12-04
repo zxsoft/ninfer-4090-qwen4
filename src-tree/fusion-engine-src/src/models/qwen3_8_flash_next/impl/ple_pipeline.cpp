@@ -24,7 +24,10 @@ namespace {
 constexpr std::size_t kPleOutputWidth = 16 * static_cast<std::size_t>(geometry::kPleWidth);
 constexpr std::size_t kPleTokenBytes  = kPleOutputWidth * sizeof(std::uint16_t);
 constexpr std::size_t kPleCodesPerRow  = static_cast<std::size_t>(geometry::kPleWidth) / 2;
-constexpr std::size_t kPleScalesPerRow = static_cast<std::size_t>(geometry::kPleWidth) / 16;
+// One binary16 scale per 16-column group: the *_PER_ROW_ constants below are BYTES, so this must
+// carry the 2-byte width of the stored scale (Qwen4: 8 groups -> 16 bytes, Flash-Next: 10 -> 20).
+constexpr std::size_t kPleScalesPerRow =
+    static_cast<std::size_t>(geometry::kPleWidth) / 16 * sizeof(std::uint16_t);
 constexpr std::size_t kPleCompressedRowBytes   = kPleCodesPerRow + kPleScalesPerRow; // 100
 constexpr std::size_t kPleCompressedTokenBytes = 16 * kPleCompressedRowBytes;       // 1600
 
