@@ -632,3 +632,31 @@ bindings 数量 31645，前 5 个：
    以及是否被 `_optional` 覆盖（轮 22 的改动没生效，说明其中一环有问题）
 
 路线 1 更稳：不依赖 recipe 的行为，直接让引擎尊重产物声明。
+
+## 2026-12-06（目标轮 27–28）：find() 已修但格式探测仍未生效——待确认点
+
+### 已确认的事实
+
+1. `bind_optional_device(binder, name, format, layout, shape, enabled)` 把 `format` 直接传给
+   `binder.require_tensor(...)`，所以调用方传什么，`exact_format` 就是什么。
+2. `bind_moe` 里：`gate_up_format = probed_format("experts/gate_up")`，
+   而 `probed_format` 在 `binder.find(...)` 为 null 时回退到 `expert_format`（调用方传的 NVFP4）。
+3. 产物里确实存在绑定 `text/layers/0/mlp/experts/gate_up → weight/000128`。
+4. 报错仍是 "artifact format id 3（Q8），binding expects id 7（NVFP4）"。
+
+### 推论
+
+既然 `exact_format` 就是调用方传的值，而错误显示是 NVFP4，
+说明 `probed_format()` 返回了默认值 → `binder.find()` 对该名字**仍然返回 null**。
+
+可能是我的 find() 补丁在 `parts[0].object` 的索引语义上理解错了：
+manifest 里 `"object": "weight/000128"` 是**字符串 id**，
+而 C++ 侧 `Binding::parts[].object` 是 `ObjectHandle{index}`——
+如果解析时 index 指向的是 `objects` 数组下标，那 `objects.at(index)` 应能取到
+`TensorObject{id="weight/000128"}`；若指向别的表，则取错。
+
+### 下轮的确定性做法
+
+在 `find()` 里对 `text/layers/0/mlp/experts/gate_up` 打印三件事：
+`bindings 命中？`、`parts[0].object.index`、`objects[index] 的 variant 类型与 id`。
+一次运行即可定性，不用再猜。
