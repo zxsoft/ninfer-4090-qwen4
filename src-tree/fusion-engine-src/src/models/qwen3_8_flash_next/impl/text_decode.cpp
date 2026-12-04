@@ -1,4 +1,7 @@
 #include "models/qwen3_8_flash_next/impl/text_decode.h"
+#include <cmath>
+#include <cstring>
+#include <vector>
 #include "models/qwen3_8_flash_next/impl/geometry.h"
 #include "models/qwen3_8_flash_next/impl/mtp_forward.h"
 
@@ -295,6 +298,30 @@ void flash_next_text_decode_core(const TextModelView& model, const Tensor& embed
 
     // 1. Repeat embedding into 4 hyperconnection streams
     repeat_embedding_to_hyper_streams(embedding, round_ws.hyper_hidden, stream);
+    if (std::getenv("NINFER_DEBUG_SAMPLE") != nullptr) {
+        const auto report = [&](const char* label, const Tensor& t) {
+            const std::size_t elements = static_cast<std::size_t>(t.ne[0]) * t.ne[1];
+            static std::vector<std::uint16_t> host;
+            host.resize(elements);
+            CUDA_CHECK(cudaMemcpyAsync(host.data(), t.data, elements * sizeof(std::uint16_t),
+                                       cudaMemcpyDeviceToHost, stream));
+            CUDA_CHECK(cudaStreamSynchronize(stream));
+            std::size_t bad = 0, finite = 0;
+            float lo = 0.0F, hi = 0.0F;
+            for (std::size_t i = 0; i < elements; ++i) {
+                const std::uint32_t bits = static_cast<std::uint32_t>(host[i]) << 16U;
+                float value = 0.0F;
+                std::memcpy(&value, &bits, sizeof(value));
+                if (!std::isfinite(value)) { ++bad; continue; }
+                if (finite == 0) { lo = hi = value; } else { lo = std::min(lo, value); hi = std::max(hi, value); }
+                ++finite;
+            }
+            std::fprintf(stderr, "[dec-init] %s n=%zu lo=%.4f hi=%.4f bad=%zu\n", label, elements,
+                         lo, hi, bad);
+        };
+        report("embedding", embedding);
+        report("hyper_hidden", round_ws.hyper_hidden);
+    }
     emit_state("hyper_init", round_ws.hyper_hidden);
 
     // 2. 48-layer execution loop
