@@ -1143,3 +1143,42 @@ gdn.cpp:88–174），实测：
 下一步：核对 `gdn_conv_launch` 里 q/k/v 的写入范围与
 `scratch.query/key/value` 的 ne 是否一致（尤其 v 的 4096 与 conv_output 的
 8192 行的对应关系），以及第 38 层是否有不同的 block/grid。
+
+## 第 166–167 轮：突破 —— 单 token 解码可用了
+
+### 修复
+
+`gdn_kernels.cu`：
+```cpp
+constexpr int kConvChannels = 10'240;   // Flash-Next 的 kConcat
+```
+→ `geometry::kConcat`（Qwen4 为 8'192）。
+
+conv 的 grid 原按 10'240 通道铺开，越过 conv_output/q/k/v 缓冲区尾写了
+2'048 个元素，正是第 164–165 轮观测到的"散乱少量 NaN 且源张量干净"。
+
+### 结果
+
+- 第 38 层 q/k/v/conv/proj 的 NaN 全部归零
+- **引擎首次输出可读 token**（实测出现过 `Giải.`）
+- `--max-new 1` 可以完整跑完：`summary generated tokens 1`，无崩溃
+
+### 仍未解决
+
+`--max-new 8` 会在生成若干 token 后崩溃：
+
+```
+expert_staging.cpp:2190 CUDA_CHECK(cudaStreamSynchronize(stream)) failed:
+cudaErrorIllegalAddress
+```
+
+即 **host-tiered expert staging 在多轮解码后出现非法显存访问**。
+注：该路径不能关（关闭后 `cudaMalloc` 直接 OOM，24 GB 装不下 22 GiB 权重 + 专家池）。
+
+### 下一步
+
+1. 用 `CUDA_LAUNCH_BLOCKING=1` 复现，拿到第一个出错的 kernel 名；
+2. 重点查 expert staging 的 host 侧 pinned 缓冲仍用 `2'560`（Flash-Next 的 hidden）
+   作为行宽（见 expert_staging.cpp:282–304），Qwen4 的 hidden 是 2'048，
+   若某处把 2'560 当作**步长**去索引，就会越界；
+3. 之后即可稳定生成并测 tok/s。
