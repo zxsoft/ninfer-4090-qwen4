@@ -1,3 +1,78 @@
+# Qwen4-35B-A3B on ninfer —— 交接手册（2026-12-05，第 203 轮）
+
+## 一句话状态
+
+容器、几何、转换器、加载、以及**整个前向的数值计算都已正确**；
+模型能输出有意义的单个词，但**第 2 个解码 token 必然
+`cudaErrorIllegalAddress`**，因此没有连续文本、没有 tok/s。**目标未完成。**
+
+## 复现
+
+```bash
+export PATH=$HOME/miniforge3/envs/cuda13/bin:$PATH
+export CUDA_HOME=$HOME/miniforge3/envs/cuda13
+cmake --build /tmp/build-qwen4 --parallel 12 --target ninfer      # Qwen4 几何构建
+
+NINFER_FLASH_NEXT_DISABLE_MTP=1 NINFER_LINEAR_ROUTES=legacy \
+NINFER_FLASH_NEXT_EXPERTS_HOST=1 \
+  /tmp/build-qwen4/apps/ninfer ~/models/qwen4-self.ninfer \
+  --no-cuda-graph --prompt hi --max-new 8
+# → 输出一个词后 core dump
+```
+
+`--max-new 1` 可完整跑完（`summary generated tokens 1`）。
+
+## 关键事实
+
+| 项 | 值 |
+|---|---|
+| 容器 | `~/models/qwen4-self.ninfer`，1026 对象，36.6 GB，单文件 |
+| 几何 | 40 层（30 GDN + 10 QSA）、2048 hidden、256 专家 top-8、moe_inter 512 |
+| PLE | 128 分片，`u4z8g16_f16`，每片 1'250'028 × 128 |
+| 专家 | NVFP4，`expert_blockscale_k16_m128x4_v1` |
+| 构建 | `/tmp/build-qwen4`（`-DNINFER_QWEN4_GEOMETRY`） |
+| 服务 | `qwen4.service` / `qwen.service` **inactive**（llama.cpp 线可用） |
+
+## 已验证正确
+
+- prefill 全链路 logits（248320 个全部有限）
+- **跨轮数值正确**：两轮 final mixer 输入均 `bad=0`，量级 ±10~±23
+- `compute-sanitizer --tool memcheck` → **0 errors**（device 侧无越界）
+
+## 已排除的假设（不要再重复）
+
+device 越界（memcheck 干净）、host 写越界（尺寸超配且自洽）、
+CPU 专家 serve 面（Qwen4 上不执行）、slot 值非法、悬垂指针
+（`serve_job_y` 不执行）、staging 路径数（超配）、KV 容量、
+上下文大小、`CUDA_LAUNCH_BLOCKING`、`CUDA_DEVICE_MAX_CONNECTIONS=1`、
+`EXPERTS_SLOTS/ROUND/VERIFY` 各开关、`divisors` 重分配（已改一次性分配）、
+`landed.resize`（仅校验路径）、流水线模式（CLI 不支持）、
+GDN workspace 跨轮悬垂（每次重新分配）。
+
+## 下一步（按性价比）
+
+1. **`compute-sanitizer --tool racecheck`**——memcheck 下能完整跑完、
+   正常却必崩，最符合竞态/序列敏感问题的特征；
+2. **逐层指针快照**：在第 2 轮每一层开始处打印所有关键缓冲指针与
+   `active_blocks` / `table_rows`，与第 1 轮逐项对比；
+3. 若两者都无果，考虑给 expert staging 加一条"每轮 GPU 全同步"的
+   调试通道，确认故障是否与跨轮异步有关。
+
+## 已修复的 17 处缺陷
+
+`kConvChannels`(10240→8192)、`kProjected`(16384→12288)、
+`kValueRows`(6144→4096)、`kIntermediate`(640→512)、NVFP4 模板参数
+(`<640>`/`<1280>`)、MoE 共享内存维度 `[16][40]`、shared-path 尾部 16-lane、
+`repeat_embedding` 读步长(2560→2048，两处)、NVFP4 bank scale 的二次编码
+（`.to(float8_e4m3fn)` 误用在 uint8 上）与 m128x4 swizzle、
+router/shared_score 打包成 257 行、注意力投影 FP8/bf16 双处不一致、
+`selected_block_attention` 输出 12 头循环越界、PLE 表几何
+(2'500'012/160→1'250'028/128)、PLE 解压常量(1280/80/10)、
+`program.cpp` 误用内置 PLE metadata、hyper 工作区 64 列填充范围、
+`hyper_hidden` 回拷 10'240、`divisors` 零拷贝重分配。
+
+---
+
 # Qwen4-35B-A3B 移植笔记（分支 feat/qwen4-moe）
 
 目标：让本机 ninfer（4090）跑起 `neroued/Qwen4-35B-A3B-NInfer` 容器，
