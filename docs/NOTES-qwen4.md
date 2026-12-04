@@ -1437,3 +1437,27 @@ stream_offset = stream*kHidden、in_stream = hidden + token*kConcat + stream_off
 - memcheck 0 错误；initcheck 已修 2 处，仍有 1 处（group_norm_prefill）
 - 多轮解码仍在 expert_staging.cpp:2190 崩溃
 - **目标未完成**：无可读的多 token 输出、无 tok/s
+
+## 第 186–187 轮：串行化模式仍崩溃，问题稳定复现在"第 2 个解码轮"
+
+重测 `CUDA_LAUNCH_BLOCKING=1`（在修完 16 处缺陷之后）：
+
+```
+[mix-entry] tokens=1 route=0 norm_ne=8192
+正面.<gdn_kernels.cu:139 IllegalAddress>
+```
+
+即：**第 1 个解码轮的 final mixer 正常完成，第 2 轮开始时在 conv 内核崩溃**。
+（非 blocking 模式下同样位置漂移到 staging 的同步点。）
+
+这进一步确认：崩溃与"第 2 轮"有关，而不是某个固定 kernel。
+
+### 留给后续的两个最可能原因
+
+1. **GDN 的两个状态槽在轮次间交换时（src=1→dst=0）**，某一方仍指向
+   未完成写入的槽位（异步未同步）；
+2. **KV 页表在第 2 轮扩展**（active_blocks 增加）时，页索引超出已驻留范围。
+
+两者都属于"轮次边界的状态管理"，与"位置漂移 + memcheck 干净"吻合。
+建议下一轮直接打印第 2 轮开始时的 `source_slots` / `destination_slots` /
+`active_blocks` / `table_rows`，并与第 1 轮对照。
