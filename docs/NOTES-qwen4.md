@@ -543,3 +543,32 @@ text/final_norm: missing source tensor 'model.language_model.norm.weight'
 源分别指向 `model.language_model.hyper_connection_mixer.{hc_norm,input_mix_weight_down,input_mix_weight_up}.weight`。
 
 工作量比原估小得多：只是尾部三个参数 + 可能几处注意力命名，不是重写 1000 行。
+
+## 2026-12-05（目标轮 18–19）：自产产物进入装配，卡在视觉资源
+
+### 已打通（自产产物）
+
+```
+missing logical parameter text/final_norm
+  ↓ 分派改查 bindings 里的 text/hyper_connection/norm（自产产物对象名是 weight/NNN）
+FlashNextTextLoader: unsupported model identity: artifact/converted
+  ↓ loader 白名单加 "artifact"
+artifact identity 'artifact/converted' is not supported by target
+  ↓ package 配方表同样放行
+port: missing resource frontend/preprocessor_config.json   （planning 6.17 ms）
+```
+
+### 当前问题
+
+`ninfer --help` 显示 **VISION 默认关闭**，但装配阶段仍然索要
+`frontend/preprocessor_config.json`——说明某处无条件构建视觉前端。
+产物只转了 `--components text`，没有 vision 组件，所以这个资源不存在。
+
+下一轮：找到无条件请求视觉资源的位置（`src/models/qwen3_5/frontend/frontend.cpp:149`
+附近），在无 vision 组件时跳过像素管线校验。
+
+### 修正上轮的一个误判
+
+上轮说"产物里没有 output_head / hyper_connection"——是看错了地方。
+转换日志里它们都出现过（324 次匹配），只是**对象 id 是 hash 化的**，
+逻辑名只存在于 manifest 的 `bindings` 表里。教训：查产物要查 bindings，不是 objects。
