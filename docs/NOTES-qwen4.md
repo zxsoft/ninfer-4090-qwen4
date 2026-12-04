@@ -1048,3 +1048,26 @@ decode 路径（gdn.cpp:88–186）里只看到 `ops::linear(...)`，
 1. 在 `flash_next_gdn_decode` 内定位 q/k/v 的提取（可能在共享 helper 里），
    打印三个张量的首值与 prefill 同层对照；
 2. 若确认 decode 用的偏移与 prefill 不同，则对齐它们。
+
+## 第 162 轮：q/k/v 提取只存在于一处，decode 与 prefill 共用
+
+`grep` 结果：`src/models/qwen3_8_flash_next/impl/gdn.cpp` 中
+`extract_bf16_columns` 仅出现在 238–250 行（`flash_next_gdn_prefill_chunk`
+的函数体内）；`gdn_kernels.cu` 中没有提取步骤。
+
+因此 decode 路径要么复用了这个 prefill chunk 函数，要么提取在别处
+（但目前没有找到第三处）。
+
+这意味着：**第 161 轮发现的 key/value 区间重叠对 decode 和 prefill 是同一份
+代码**，无法解释"只有 decode 的第 38 层出错"这一现象。该线索降级。
+
+### 当前唯一未排除的假设
+
+decode 路径与 prefill 在**同一层、同一权重、同一状态**下的唯一差异是
+**代码路径**（`flash_next_gdn_decode` 的递推实现 vs prefill 的分块实现）。
+第 38 层（gdn_idx=29，最后一个 GDN 层）恰好在 decode 路径下出错，
+预判与"最后一层"相关的分配/越界有关，但已排除数组尺寸、状态、权重。
+
+下一步建议：在 `flash_next_gdn_decode` 内部按阶段打印中间张量的 bad 计数
+（conv_out → q/k/v → g/beta → 递推输出 → output 投影），这是唯一还没做的
+直接观测。
