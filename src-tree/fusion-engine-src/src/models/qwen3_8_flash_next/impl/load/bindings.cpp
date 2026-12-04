@@ -455,6 +455,10 @@ VisionPlan bind_vision(Binder& binder, bool enabled) {
 
 ArtifactLoadPlan bind_artifact(Binder& binder, LoadFeatures features) {    ArtifactLoadPlan out;
     BindingPlan& plan    = out.bindings;
+    // A text-only artifact carries no draft head and no vision tower. Do not bind objects that do
+    // not exist: the artifact's component list is authoritative.
+    if (binder.reader().directory().components.count("mtp") == 0) { features.mtp = false; }
+    if (binder.reader().directory().components.count("vision") == 0) { features.vision = false; }
     plan.features        = features;
     // `bind_frontend_resources` is the ported qwen3_6 target's frontend-resource binder. Upstream's
     // signature takes the upstream `artifact::Binder&`, which in this port is the adapter, so it is
@@ -503,8 +507,16 @@ ArtifactLoadPlan bind_artifact(Binder& binder, LoadFeatures features) {    Artif
                                              {248'320, geometry::kHidden},
                                              features.quantize_output_head_fp8);
     plan.final_mixer    = bind_mixer(binder, "text/hyper_connection/");
-    plan.mtp            = bind_mtp(binder, features.mtp);
-    plan.vision         = bind_vision(binder, features.vision);
+    // "Register, never skip" exists so an artifact never carries objects the target ignores. When
+    // the artifact has no mtp component at all there is nothing to register, and binding the draft
+    // head would fail on its first lookup; leave the plan empty in that case.
+    const bool artifact_has_mtp = binder.reader().directory().components.count("mtp") > 0;
+    plan.mtp = (features.mtp || artifact_has_mtp) ? bind_mtp(binder, features.mtp) : MtpPlan{};
+    // Same rule as mtp: register what the artifact carries, but a text-only artifact has no vision
+    // objects to register and must not be asked for them.
+    plan.vision = (features.vision || binder.reader().directory().components.count("vision") > 0)
+                      ? bind_vision(binder, features.vision)
+                      : VisionPlan{};
     // The adapter's `finish` is rvalue-ref qualified, matching this engine's, which hands the
     // recorded demands to the plan. This is the one place the ported call site says `std::move`.
     out.materialization = std::move(binder).finish();

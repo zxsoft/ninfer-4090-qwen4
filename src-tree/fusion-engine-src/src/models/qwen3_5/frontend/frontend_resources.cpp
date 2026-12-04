@@ -23,6 +23,9 @@ namespace {
 // like. Borrowing instead of copying also drops six copies, 12.8 MB of tokenizer JSON among them.
 std::string_view view_host_bytes(const artifact::MaterializedArtifact& materialized,
                                  artifact::ObjectHandle handle) {
+    // A default-constructed handle means "this artifact has no such resource" (text-only artifacts
+    // carry no pixel pipeline); surface it as an empty view instead of asking the materializer.
+    if (handle == artifact::ObjectHandle{}) { return {}; }
     const std::span<const std::byte> bytes = materialized.host_bytes(handle);
     return std::string_view(reinterpret_cast<const char*>(bytes.data()), bytes.size());
 }

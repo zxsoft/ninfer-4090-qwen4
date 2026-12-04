@@ -115,7 +115,12 @@ Package::WeightsProfile Package::resolve_weights(const artifact::ArtifactIdentit
 Package::LoadPlan Package::plan_load(artifact::Binder& binder, const EngineOptions& options,
                                      WeightsProfile weights_profile) {
     (void)weights_profile;
-    const bool enable_mtp = options.speculative.backend == SpeculativeBackend::Mtp;
+    // An artifact converted with `--components text` carries no MTP tensors; binding the draft head
+    // anyway would fail on the first `mtp/...` lookup. The component list is authoritative.
+    const bool artifact_has_mtp =
+        binder.reader().directory().components.count("mtp") > 0;
+    const bool enable_mtp =
+        options.speculative.backend == SpeculativeBackend::Mtp && artifact_has_mtp;
     std::uint32_t draft_rows = 32'768;
     if (const char* env = std::getenv("NINFER_FLASH_NEXT_DRAFT_HEAD_ROWS"); env && env[0] != '\0') {
         draft_rows = static_cast<std::uint32_t>(std::strtoul(env, nullptr, 10));
