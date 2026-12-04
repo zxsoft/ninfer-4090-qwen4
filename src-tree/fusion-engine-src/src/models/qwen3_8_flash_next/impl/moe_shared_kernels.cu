@@ -1,6 +1,7 @@
 ﻿#include "models/qwen3_8_flash_next/impl/moe_shared_kernels.h"
 
 #include "core/device.h"
+#include "models/qwen3_8_flash_next/impl/geometry.h"
 #include "ops/common/math.cuh"
 #include "ops/common/memory.cuh"
 #include "ops/linear/bf16/bf16_config.h"
@@ -16,10 +17,10 @@
 namespace ninfer::models::qwen3_8_flash_next::detail {
 namespace {
 
-constexpr int kExperts      = 512;
+constexpr int kExperts      = geometry::kExperts;
 constexpr int kTopK         = 10;
 constexpr int kPaths        = 11;
-constexpr int kHidden       = 2'560;
+constexpr int kHidden       = geometry::kHidden;
 constexpr int kIntermediate = 640;
 constexpr int kScoreRows    = kExperts + 1;
 

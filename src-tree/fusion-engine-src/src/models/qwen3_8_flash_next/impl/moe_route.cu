@@ -1,6 +1,7 @@
 ﻿#include "models/qwen3_8_flash_next/impl/moe_route.h"
 
 #include "core/device.h"
+#include "models/qwen3_8_flash_next/impl/geometry.h"
 #include "models/qwen3_8_flash_next/impl/moe_shared_kernels.h"
 
 #include <cuda_bf16.h>
@@ -26,9 +27,9 @@ __device__ unsigned long long flash_next_route_fused_arrivals = 0ULL;
 
 namespace {
 
-constexpr int kExperts = 512;
+constexpr int kExperts = geometry::kExperts;
 constexpr int kTopK    = 10;
-constexpr int kHidden  = 2'560;
+constexpr int kHidden  = geometry::kHidden;
 
 constexpr unsigned kFullMask = 0xFFFF'FFFFU;
 

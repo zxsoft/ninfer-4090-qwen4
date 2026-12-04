@@ -1,4 +1,5 @@
 #include "models/qwen3_8_flash_next/impl/moe_kernels.h"
+#include "models/qwen3_8_flash_next/impl/geometry.h"
 
 #include "core/device.h"
 #include "ops/common/math.cuh"
@@ -35,7 +36,7 @@ using GateSchedule =
                                    ops::detail::Nvfp4CodeCache::Default, 1>;
 using DownGeometry = ops::detail::Nvfp4GemvGeometry<2'560, 640>;
 
-constexpr int kHidden       = 2'560;
+constexpr int kHidden       = geometry::kHidden;
 constexpr int kIntermediate = 640;
 constexpr int kTopK         = 10;
 constexpr int kPaths        = kTopK + 1;
@@ -799,7 +800,9 @@ __global__ __launch_bounds__(128, 4) void flash_next_moe_prefill_gate_up_mma_ker
     const int warp_n = warp & 1;  // 0 or 1 (tokens 0..7 or tokens 8..15)
     const int lane   = tid & 31;
 
-    extern __shared__ alignas(16) std::uint8_t s_dyn_mem[];
+    // [LOCAL-PORT] CUDA 13.4 nvcc rejects `alignas` on an extern __shared__ array ("attribute does
+    // not apply to any entity"); __align__ is the same alignment spelled with the CUDA keyword.
+    extern __shared__ __align__(16) std::uint8_t s_dyn_mem[];
     auto* s_w_codes    = s_dyn_mem;                          // 32 * 1280 = 40960 bytes
     auto* s_w_scales   = s_dyn_mem + 40960;                  // 32 * 164 = 5248 bytes
     auto* s_a_codes_0  = s_dyn_mem + 40960 + 5248;           // 16 * 1280 = 20480 bytes
@@ -1158,7 +1161,9 @@ __global__ __launch_bounds__(256, 1) void flash_next_moe_prefill_gate_up_mma_v2_
     const int warp_n     = (warp_n_grp << 1) | warp_n_sub; // 0, 1, 2, 3 (tok 0..7, 8..15, 16..23, 24..31)
     const int lane       = tid & 31;
 
-    extern __shared__ alignas(16) std::uint8_t s_dyn_mem[];
+    // [LOCAL-PORT] CUDA 13.4 nvcc rejects `alignas` on an extern __shared__ array ("attribute does
+    // not apply to any entity"); __align__ is the same alignment spelled with the CUDA keyword.
+    extern __shared__ __align__(16) std::uint8_t s_dyn_mem[];
     auto* s_w_codes  = s_dyn_mem;                                           // 32 * 1280 = 40960 bytes
     auto* s_w_scales = s_dyn_mem + 40960;                                   // 32 * 164  =  5248 bytes
     auto* s_a_codes  = s_dyn_mem + 40960 + 5248;                           // 32 * 1280 = 40960 bytes

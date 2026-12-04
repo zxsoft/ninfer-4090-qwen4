@@ -1,6 +1,7 @@
 ﻿#include "models/qwen3_8_flash_next/impl/hyper_connection_kernels.h"
 
 #include "core/device.h"
+#include "models/qwen3_8_flash_next/impl/geometry.h"
 #include "ops/common/math.cuh"
 #include "ops/common/warp.cuh"
 #include "ops/linear/bf16/bf16_config.h"
@@ -16,7 +17,7 @@
 namespace ninfer::models::qwen3_8_flash_next::detail {
 namespace {
 
-constexpr int kHidden      = 2'560;
+constexpr int kHidden      = geometry::kHidden;
 constexpr int kStreams     = 4;
 constexpr int kConcat      = kHidden * kStreams; // 10,240
 constexpr int kLowRank     = 320;
