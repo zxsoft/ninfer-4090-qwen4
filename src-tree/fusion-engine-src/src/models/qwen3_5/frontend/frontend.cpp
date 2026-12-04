@@ -145,6 +145,12 @@ void validate_pixel_pipeline(const Json& config, std::string_view resource) {
 }
 
 fi::ProcessorOptions processor_options(const FrontendResources& resources) {
+    // Text-only artifacts carry no pixel pipeline; return the compiled defaults instead of parsing
+    // an absent preprocessor config.
+    if (resources.preprocessor_config_json.empty() ||
+        resources.video_preprocessor_config_json.empty()) {
+        return fi::ProcessorOptions{};
+    }
     const Json image =
         parse_resource_json(resources.preprocessor_config_json, "preprocessor_config.json");
     const Json video = parse_resource_json(resources.video_preprocessor_config_json,

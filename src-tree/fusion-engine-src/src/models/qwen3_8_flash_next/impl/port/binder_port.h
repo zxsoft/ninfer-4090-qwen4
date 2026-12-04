@@ -455,6 +455,12 @@ private:
             return alt->second;
         }
     }
+    // A text-only artifact (converted with --components text) has no vision component and therefore
+    // no pixel-pipeline resources. Returning the default handle lets the frontend skip vision
+    // instead of failing the whole load; every other missing resource stays a hard error.
+    if (std::string(name).find("preprocessor_config.json") != std::string::npos) {
+        return artifact::ObjectHandle{};
+    }
     throw artifact::ArtifactError("port: missing resource " + std::string(name));
     return found->second;
 }

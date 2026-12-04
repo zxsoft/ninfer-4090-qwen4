@@ -99,8 +99,10 @@ def qwen3_6_35b_a3b(model, recipe, sources):
     if "num_experts" not in model.config:
         raise ValueError("this official recipe requires Qwen3.5 MoE mathematics")
     _optional(model, recipe)
-    _assign(recipe, "text/token_embedding", Q8)
-    _assign(recipe, "text/output_head", Q6)
+    # The engine binds the embedding and the head in BF16 (they are its only full-vocabulary
+    # matrices); keep them unquantized so the descriptor matches what the target asks for.
+    _assign(recipe, "text/token_embedding", "bf16", method=cast_direct)
+    _assign(recipe, "text/output_head", "bf16", method=cast_direct)
     for name, parameter in model.parameters.items():
         if not name.startswith("text/layers/") or not parameter.projection:
             continue
