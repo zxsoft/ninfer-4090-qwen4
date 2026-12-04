@@ -31,11 +31,14 @@ namespace ninfer::models::qwen3_8_flash_next::detail {
 inline constexpr std::int32_t kMaxStagedTokens        = 32;
 inline constexpr std::int32_t kMaxStagedPaths         = kMaxStagedTokens * 10;
 inline constexpr std::int32_t kStagedExpertSlots      = kFlashNextRouteDecodeMaxTokens * 10;
-inline constexpr std::int32_t kStagedGateUpCodeBytes  = 1'638'400; // 1280*2560/2
-inline constexpr std::int32_t kStagedGateUpScaleBytes = 204'800;   // 1280*2560/16
-inline constexpr std::int32_t kStagedDownCodeBytes    = 819'200;   // 2560*640/2
-inline constexpr std::int32_t kStagedDownScaleBytes   = 102'400;   // 2560*640/16
-inline constexpr std::int32_t kStagedDivisorBytes     = 512 * 4;   // one float per expert
+// NVFP4 packing: two 4-bit codes per byte, one E4M3 scale per 16 columns.
+inline constexpr std::int32_t kStagedGateUpCodeBytes =
+    geometry::kExpertGateUp * geometry::kHidden / 2;
+inline constexpr std::int32_t kStagedGateUpScaleBytes =
+    geometry::kExpertGateUp * geometry::kHidden / 16;
+inline constexpr std::int32_t kStagedDownCodeBytes = geometry::kHidden * geometry::kMoeInter / 2;
+inline constexpr std::int32_t kStagedDownScaleBytes = geometry::kHidden * geometry::kMoeInter / 16;
+inline constexpr std::int32_t kStagedDivisorBytes   = geometry::kExperts * 4;
 
 // Block-5 Stage-2 (gguf-block experts), all on the <=8-token decode domain the leaf enforces:
 //   * paths a call can route: tokens x topk = 8 x 10 = 80, and the DISTINCT expert count is at
@@ -111,9 +114,9 @@ struct FlashNextMoeWorkspace {
 template <class Arena>
 FlashNextMoeWorkspace allocate_flash_next_moe_workspace(Arena& arena, std::int32_t tokens) {
     FlashNextMoeWorkspace out;
-    out.scores       = arena.alloc(DType::FP32, {513, tokens}, 256);
-    out.ids          = arena.alloc(DType::I32, {10, tokens}, 16);
-    out.alpha        = arena.alloc(DType::FP32, {10, tokens}, 16);
+    out.scores       = arena.alloc(DType::FP32, {geometry::kExperts + 1, tokens}, 256);
+    out.ids          = arena.alloc(DType::I32, {geometry::kExpertTopK, tokens}, 16);
+    out.alpha        = arena.alloc(DType::FP32, {geometry::kExpertTopK, tokens}, 16);
     out.shared_scale = arena.alloc(DType::FP32, {tokens}, 16);
     // Ten routed SwiGLU paths followed by the always-on shared path.
     out.activations = arena.alloc(DType::BF16, {640, 11, tokens}, 256);
@@ -140,7 +143,7 @@ FlashNextMoeWorkspace allocate_flash_next_moe_workspace(Arena& arena, std::int32
 
     if (tokens > 8) {
         out.expert_counts     = arena.alloc(DType::I32, {512}, 16);
-        out.expert_offsets    = arena.alloc(DType::I32, {513}, 16);
+        out.expert_offsets    = arena.alloc(DType::I32, {geometry::kExperts + 1}, 16);
         out.active_expert_ids = arena.alloc(DType::I32, {512}, 16);
         out.active_count      = arena.alloc(DType::I32, {1}, 16);
         out.grouped_tokens    = arena.alloc(DType::I32, {10 * tokens}, 16);

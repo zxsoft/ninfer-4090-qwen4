@@ -1,4 +1,5 @@
 #include "models/qwen3_8_flash_next/impl/expert_staging.h"
+#include "models/qwen3_8_flash_next/impl/geometry.h"
 #include "models/qwen3_8_flash_next/impl/cpu_expert_nvfp4.h"
 
 #include "core/arena.h"
@@ -722,7 +723,7 @@ constexpr int kMaxLayerTables = 49;
 
 // Experts per bank. `require_matching_geometry` below enforces it, and the global pool indexes
 // keys as layer * kExpertsPerBank + expert, so the two must agree.
-constexpr std::int32_t kExpertsPerBank = 512;
+constexpr std::int32_t kExpertsPerBank = geometry::kExperts;
 
 // ONE POOL OVER THE TEXT LAYERS ONLY. The reference is explicit (design §9.3): "Victim ranking:
 // LFRU, one global pool over the 24,576 Text experts. The MTP pool runs the same policy
@@ -860,7 +861,7 @@ void require_matching_geometry(const Nvfp4ExpertBankView& bank, std::int32_t cod
                                            "staging planes for ") +
                                which);
     }
-    if (bank.experts != 512) {
+    if (bank.experts != geometry::kExperts) {
         throw std::logic_error(std::string("Flash-Next host expert bank has an unexpected expert "
                                            "count for ") +
                                which);
@@ -1984,7 +1985,7 @@ MoeWeights stage_flash_next_moe_experts(const MoeWeights& weights,
     }
     require_matching_geometry(gate_up, kStagedGateUpCodeBytes, kStagedGateUpScaleBytes, "gate_up");
     require_matching_geometry(down, kStagedDownCodeBytes, kStagedDownScaleBytes, "down");
-    if (scratch.ids.ne[0] != 10) {
+    if (scratch.ids.ne[0] != geometry::kExpertTopK) {
         throw std::logic_error("Flash-Next expert staging expects ten routed paths per token");
     }
 

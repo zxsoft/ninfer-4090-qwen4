@@ -91,7 +91,8 @@ std::int32_t moe_wave_tokens() {
 
 bool exact_expert_bank(const Nvfp4ExpertBankView& bank, std::int32_t rows, std::int32_t columns) {
     const std::uint64_t elements = static_cast<std::uint64_t>(rows) * columns;
-    const bool experts_ok = moe_wide_arm_enabled() ? (bank.experts >= 1) : (bank.experts == 512);
+    const bool experts_ok =
+        moe_wide_arm_enabled() ? (bank.experts >= 1) : (bank.experts == geometry::kExperts);
     return experts_ok && bank.rows == rows && bank.columns == columns &&
            bank.code_bytes_per_expert == elements / 2 &&
            bank.scale_bytes_per_expert == elements / 16 && aligned_to(bank.codes, 16) &&
@@ -395,7 +396,7 @@ void flash_next_moe_impl(const Tensor& input, const MoeWeights& weights, Tensor&
         output.ne[0] != geometry::kHidden || tokens < 1 || output.ne[1] != tokens ||
         input.ne[2] != 1 || input.ne[3] != 1 || output.ne[2] != 1 || output.ne[3] != 1 ||
         !input.is_contiguous() || !output.is_contiguous() || !aligned_to(input.data, 16) ||
-        !aligned_to(output.data, 16) || !exact_bf16_weight(weights.router, 512, geometry::kHidden) ||
+        !aligned_to(output.data, 16) || !exact_bf16_weight(weights.router, geometry::kExperts, geometry::kHidden) ||
         !exact_bf16_weight(weights.shared_down, geometry::kHidden, geometry::kMoeInter) ||
         !exact_bf16_weight(weights.shared_gate, geometry::kMoeInter, geometry::kHidden) ||
         !exact_bf16_weight(weights.shared_up, geometry::kMoeInter, geometry::kHidden) ||
@@ -407,6 +408,30 @@ void flash_next_moe_impl(const Tensor& input, const MoeWeights& weights, Tensor&
               : (exact_expert_bank(weights.expert_gate_up, geometry::kExpertGateUp, geometry::kHidden) &&
                  exact_expert_bank(weights.expert_down, geometry::kHidden, geometry::kMoeInter))) ||
         stream == nullptr) {
+        if (std::getenv("NINFER_DEBUG_KV") != nullptr) {
+            const auto chk = [](const char* name, bool ok) {
+                if (!ok) { std::fprintf(stderr, "[moe-fail] %s\n", name); }
+            };
+            chk("input", input.dtype == DType::BF16 && input.ne[0] == geometry::kHidden);
+            chk("output", output.dtype == DType::BF16 && output.ne[0] == geometry::kHidden &&
+                              output.ne[1] == tokens);
+            chk("router", exact_bf16_weight(weights.router, geometry::kExperts, geometry::kHidden));
+            chk("shared_down", exact_bf16_weight(weights.shared_down, geometry::kHidden,
+                                                 geometry::kMoeInter));
+            chk("shared_gate", exact_bf16_weight(weights.shared_gate, geometry::kMoeInter,
+                                                 geometry::kHidden));
+            chk("shared_up", exact_bf16_weight(weights.shared_up, geometry::kMoeInter,
+                                               geometry::kHidden));
+            chk("shared_gate_weight",
+                exact_bf16_weight(weights.shared_gate_weight, 1, geometry::kHidden));
+            chk("experts", weights.experts_gguf
+                               ? gguf_banks_ok(weights)
+                               : (exact_expert_bank(weights.expert_gate_up,
+                                                    geometry::kExpertGateUp, geometry::kHidden) &&
+                                  exact_expert_bank(weights.expert_down, geometry::kHidden,
+                                                    geometry::kMoeInter)));
+            chk("stream", stream != nullptr);
+        }
         throw std::invalid_argument("Flash-Next MoE received an invalid exact target view");
     }
     const auto scope              = workspace.scope();
