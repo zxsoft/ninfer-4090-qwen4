@@ -326,10 +326,18 @@ public:
         }
         const auto& index = inner_->reader().directory().object_index;
         const auto found  = index.find(std::string(name));
-        if (found == index.end()) {
-            throw artifact::ArtifactError("port: missing resource " + std::string(name));
+        if (found != index.end()) { return found->second; }
+        // Qwen4 mainline containers name their resources `resource/text/<file>` and
+        // `resource/vision/<file>` instead of the `frontend/<file>` prefix this port asks for.
+        // Resolve by basename under each component prefix before failing.
+        const auto slash = std::string(name).rfind('/');
+        const std::string base = slash == std::string::npos ? std::string(name)
+                                                            : std::string(name).substr(slash + 1);
+        for (const char* prefix : {"resource/text/", "resource/vision/", "resource/"}) {
+            const auto alt = index.find(std::string(prefix) + base);
+            if (alt != index.end()) { return alt->second; }
         }
-        return found->second;
+        throw artifact::ArtifactError("port: missing resource " + std::string(name));
     }
 
     // Upstream's `finish()` returned the plan by value and could be called on an lvalue. This
@@ -431,10 +439,23 @@ private:
                                                              std::string_view name) {
     const auto& index = binder.reader().directory().object_index;
     const auto found  = index.find(std::string(name));
-    if (found == index.end()) {
-        throw artifact::ArtifactError("port: missing resource " + std::string(name));
+    if (found != index.end()) {
+        (void)binder.host_object(found->second);
+        return found->second;
     }
-    (void)binder.host_object(found->second);
+    // Same prefix difference as require_resource: mainline containers store resources under
+    // `resource/text/` instead of `frontend/`.
+    const auto slash = std::string(name).rfind('/');
+    const std::string base = slash == std::string::npos ? std::string(name)
+                                                        : std::string(name).substr(slash + 1);
+    for (const char* prefix : {"resource/text/", "resource/vision/", "resource/"}) {
+        const auto alt = index.find(std::string(prefix) + base);
+        if (alt != index.end()) {
+            (void)binder.host_object(alt->second);
+            return alt->second;
+        }
+    }
+    throw artifact::ArtifactError("port: missing resource " + std::string(name));
     return found->second;
 }
 
