@@ -155,6 +155,10 @@ def qwen4_35b_a3b(model, recipe, sources):
             continue
         if "/moe/experts/" in name:
             format = Q4 if not name.endswith("/down") else Q6
+        elif "/shared_expert/" in name or "/shared/" in name or name.endswith("/shared_expert_gate"):
+            # The engine binds the shared expert in BF16.
+            _assign(recipe, name, "bf16", method=cast_direct)
+            continue
         else:
             format = Q8
         _assign(recipe, name, format)

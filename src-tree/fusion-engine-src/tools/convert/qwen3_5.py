@@ -380,7 +380,7 @@ class _Builder:
                 fields.add("intermediate_size")
             if "/moe/experts/" in name:
                 fields.update(("num_experts", "moe_intermediate_size"))
-            if "/moe/shared/" in name:
+            if "/moe/shared/" in name or "/mlp/shared_expert/" in name:
                 fields.add("shared_expert_intermediate_size")
             if name.endswith("/moe/router"):
                 fields.add("num_experts")
@@ -641,6 +641,8 @@ class _Builder:
             config["shared_expert_intermediate_size"],
         )
         sp, p = source_prefix + "mlp.", prefix + getattr(self, "moe_dir", "moe/")
+        shared_dir = getattr(self, "shared_dir", "shared/")
+        shared_score = getattr(self, "shared_score_name", "shared_score")
         self.add(
             p + "router",
             store,
@@ -649,13 +651,13 @@ class _Builder:
             inputs=(prefix + "ffn_input",),
         )
         self.add(
-            p + "shared_score",
+            p + shared_score,
             store,
             sp + "shared_expert_gate.weight",
             (1, h),
             inputs=(prefix + "ffn_input",),
         )
-        self.group(p + "router", p + "shared_score")
+        self.group(p + "router", p + shared_score)
         gate_up, downs = [], []
         for expert in range(e):
             ep = p + f"experts/{expert}/"
@@ -684,20 +686,20 @@ class _Builder:
         self.group(*downs)
         for role in ("gate", "up"):
             self.add(
-                p + "shared/" + role,
+                p + shared_dir + role,
                 store,
                 sp + "shared_expert." + role + "_proj.weight",
                 (shared, h),
                 inputs=(prefix + "ffn_input",),
             )
         self.add(
-            p + "shared/down",
+            p + shared_dir + "down",
             store,
             sp + "shared_expert.down_proj.weight",
             (h, shared),
-            inputs=(p + "shared/product",),
+            inputs=(p + shared_dir + "product",),
         )
-        self.group(p + "shared/gate", p + "shared/up")
+        self.group(p + shared_dir + "gate", p + shared_dir + "up")
 
     def block(self, prefix, source_prefix, store, config, mixer):
         h = config["hidden_size"]
@@ -722,6 +724,8 @@ class _Builder:
             # The Flash-Next binder spells the MoE sub-tree `mlp/` and its shared expert
             # `shared_expert/`; the Qwen3.5 line uses `moe/` and `shared/`.
             self.moe_dir = "mlp/"
+            self.shared_dir = "shared_expert/"
+            self.shared_score_name = "shared_expert_gate"
             if "num_experts" in config:
                 self.moe(prefix, source_prefix, store, config)
             else:
