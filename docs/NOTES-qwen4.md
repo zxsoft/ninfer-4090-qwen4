@@ -572,3 +572,20 @@ port: missing resource frontend/preprocessor_config.json   （planning 6.17 ms�
 上轮说"产物里没有 output_head / hyper_connection"——是看错了地方。
 转换日志里它们都出现过（324 次匹配），只是**对象 id 是 hash 化的**，
 逻辑名只存在于 manifest 的 `bindings` 表里。教训：查产物要查 bindings，不是 objects。
+
+### 视觉资源请求链（已定位到具体位置）
+
+```
+binder_port.h  require_resource("frontend/preprocessor_config.json")   ← 报错点
+  ↑ frontend_resources.cpp:43  .preprocessor_config_json = ...plan...
+  ↑ Flash-Next loader 绑定视觉资源计划时无条件请求
+  ↑ 产物只有 text 组件（--components text），没有 vision
+```
+
+`frontend.cpp:148 processor_options()` 里对 image/video 两个 JSON 的解析与校验也是无条件的。
+两处都要加「有 vision 组件才做」的判断。
+
+下一轮的最小改动：
+1. Flash-Next 的加载计划里，`preprocessor_config_json` / `video_preprocessor_config_json`
+   在产物无 vision 组件时置空（不请求）
+2. `processor_options()` 见到空串直接返回默认 options（不解析、不校验）
