@@ -1364,3 +1364,28 @@ B. **架构绕开**：让专家全常驻显存（需减小池或改用更小的�
 - landing 的目标缓冲（`pinned landing`）尺寸 vs 实际拷贝量
 这两者若有一处按 Flash-Next 的 10 / 48 路径数分配，而 Qwen4 是 8+1=9 或
 32 个 expert，就会越界。
+
+## 第 181 轮：staging 的路径数超配（安全），崩溃仍未定位
+
+```cpp
+inline constexpr std::int32_t kMaxStagedPaths    = kMaxStagedTokens * 10;   // 10 条
+inline constexpr std::int32_t kStagedExpertSlots = kFlashNextRouteDecodeMaxTokens * 10;
+```
+
+Qwen4 实际是 top-8 + 1 = **9 条路径**，这里按旧的 top-10 分配 → **超配，安全**。
+`paths` 运行时取自 `scratch.ids.ne[0] * tokens`（geometry 驱动）✓。
+
+因此 landing 路径的缓冲尺寸也不是根因。
+
+### 当前仍未定位
+
+生成第 2 个 token 时 `cudaErrorIllegalAddress`，位置漂移，device memcheck 干净，
+host 侧尺寸均已核对（超配且自洽）。
+
+### 建议（留给后续）
+
+1. 用 `compute-sanitizer --tool racecheck`（本机可跑但极慢，建议单独安排）；
+2. 或二分 `kMaxStagedTokens` / `kStagedExpertSlots`（例如降到 8）看崩溃是否消失，
+   以确认是否与 staging 的槽位复用有关；
+3. 或把 `TEXT_DECODE` 阶段的 expert staging 换成"全部常驻 + 不做 landing"，
+   用更小的 `--max-file-bytes` 或更强的专家量化腾出显存。
