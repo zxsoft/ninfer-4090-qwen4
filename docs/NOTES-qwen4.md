@@ -1,3 +1,27 @@
+## 第 214–215 轮：staging 入参正常；blocking 模式把故障定位到 round 2 的 conv 内核
+
+1) staging 探针（第 2 轮第 0 层）：
+```
+[st-dbg] ids_ptr=0x7f570001e310 ids_ne=(8,1) paths=8 tokens=1 alpha_ptr=0x7f570001e330
+```
+指针与维度全部正常 → 故障不是 staging 入参，而是**该同步点之前某个异步 kernel**
+留下的错误。
+
+2) `CUDA_LAUNCH_BLOCKING=1` 复现，报错行：
+```
+gdn_kernels.cu:139
+```
+即 **`conv_split_kernel`**。因此第 2 轮崩溃的真正来源是
+**第 2 轮第 0 层的 conv 内核**（非 blocking 时错误延迟到 staging 同步处浮现）。
+
+### 下一任的最短路径
+
+`conv_split_kernel` 用 `blockIdx.y` 作 batch、按 `kConvChannels` 铺 grid.x，
+并按 `projected[batch*kProjected + channel]` 读取。**重点核对第 2 轮时
+grid.y（batch 数）与 `scratch.projected.ne[1]` 是否一致**——
+若 grid 按 8（MoE 波宽）铺而张量只有 1 列，就会越界；这与"只有第 2 轮崩"
+（第 1 轮可能因工作区尺寸不同而侥幸不越界）相符。
+
 ## 第 208–213 轮：崩溃点精确到「第 2 轮第一次 expert staging 同步」
 
 本轮抓到了崩溃前的最后日志（`--max-new 2`）：
