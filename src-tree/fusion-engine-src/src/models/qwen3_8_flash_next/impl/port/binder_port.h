@@ -305,9 +305,24 @@ public:
     // strings, so there is no such descriptor to point at; the converted ones are built here, once,
     // and never invalidated, which is what makes the pointer return safe.
     [[nodiscard]] const ObjectDescriptor* find(std::string_view name) const {
-        const auto& index = inner_->reader().directory().object_index;
-        const auto found  = index.find(std::string(name));
-        if (found == index.end()) { return nullptr; }
+        const auto& directory = inner_->reader().directory();
+        const auto& index     = directory.object_index;
+        auto        found     = index.find(std::string(name));
+        if (found == index.end()) {
+            // Converted artifacts address tensors by logical name through `bindings`; the object id
+            // itself is opaque (weight/NNN). Resolve the binding so callers probing a parameter name
+            // still get a descriptor.
+            const auto binding = directory.bindings.find(std::string(name));
+            if (binding == directory.bindings.end() || binding->second.parts.empty()) {
+                return nullptr;
+            }
+            const auto& object =
+                directory.objects.at(binding->second.parts.front().object.index);
+            const auto* tensor = std::get_if<artifact::TensorObject>(&object);
+            if (tensor == nullptr) { return nullptr; }
+            found = index.find(tensor->id);
+            if (found == index.end()) { return nullptr; }
+        }
         auto& cache       = descriptors();
         const auto cached = cache.find(std::string(name));
         if (cached != cache.end()) { return &cached->second; }
