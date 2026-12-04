@@ -23,7 +23,7 @@ inline constexpr int kSharedInter = 512;    // shared-expert intermediate width
 inline constexpr int kHeadDim     = 256;
 inline constexpr int kQsaHeads    = 16;
 inline constexpr int kQsaKvHeads  = 2;
-inline constexpr int kGdnHeads    = 16;
+inline constexpr int kGdnKeyHeads = 16;   // linear_num_key_heads (both instances)
 inline constexpr int kGdnValueHeads = 32;
 inline constexpr int kGdnHeadDim  = 128;
 
@@ -38,7 +38,7 @@ inline constexpr int kSharedInter = 640;
 inline constexpr int kHeadDim     = 256;
 inline constexpr int kQsaHeads    = 24;
 inline constexpr int kQsaKvHeads  = 2;   // 13312 = 2*6144 + 2*512 反推
-inline constexpr int kGdnHeads    = 24;
+inline constexpr int kGdnKeyHeads = 16;   // linear_num_key_heads (both instances)
 inline constexpr int kGdnValueHeads = 48;
 inline constexpr int kGdnHeadDim  = 128;
 
@@ -57,6 +57,16 @@ inline constexpr int kQsaOut         = kQsaQkv;                   // output proj
 inline constexpr int kQsaQkvFused    = 2 * kQsaQkv + 2 * kQsaKvWidth;
 inline constexpr int kIndexerWidth   = kHidden / 4;               // 640 / 512
 inline constexpr int kIndexerHeadDim = 128;                       // both instances
+inline constexpr int kGdnKeyDim      = 128;                       // linear_key_head_dim
+inline constexpr int kGdnValueDim    = 128;                       // linear_value_head_dim
+// GDN input projection: query+key are per key head, value per value head.
+// Flash-Next: 2*16*128 + 48*128 = 10240; Qwen4: 2*16*128 + 32*128 = 8192.
+inline constexpr int kGdnInQkv       = 2 * kGdnKeyHeads * kGdnKeyDim + kGdnValueHeads * kGdnValueDim;
+inline constexpr int kGdnZ           = kGdnValueHeads * kGdnValueDim;   // 6144 / 4096
+// The container fuses query/key/value/z into one FP8 projection:
+// Flash-Next 10240 + 6144 = 16384; Qwen4 8192 + 4096 = 12288.
+inline constexpr int kGdnQkvZ        = kGdnInQkv + kGdnZ;
+inline constexpr int kGdnAB          = 2 * kGdnValueHeads;        // a/b projections: 96 / 64
 inline constexpr int kGdnOut         = kGdnValueHeads * kGdnHeadDim;  // 6144 / 4096
 
 // The default instance must reproduce, to the digit, the literals the port hard-coded before this
@@ -76,6 +86,10 @@ static_assert(kQsaKvWidth == 512);
 static_assert(kQsaQkvFused == 13312);
 static_assert(kQsaOut == 6144);
 static_assert(kIndexerWidth == 640);
+static_assert(kGdnInQkv == 10240);
+static_assert(kGdnZ == 6144);
+static_assert(kGdnQkvZ == 16384);
+static_assert(kGdnAB == 96);
 static_assert(kGdnOut == 6144);
 #else
 static_assert(kHidden == 2048);
@@ -88,6 +102,10 @@ static_assert(kQsaQkv == 4096);
 static_assert(kQsaQkvFused == 9216);
 static_assert(kQsaOut == 4096);
 static_assert(kIndexerWidth == 512);
+static_assert(kGdnInQkv == 8192);
+static_assert(kGdnZ == 4096);
+static_assert(kGdnQkvZ == 12288);
+static_assert(kGdnAB == 64);
 static_assert(kGdnOut == 4096);
 #endif
 

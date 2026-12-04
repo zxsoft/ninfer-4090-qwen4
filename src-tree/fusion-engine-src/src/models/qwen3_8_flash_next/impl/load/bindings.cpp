@@ -229,16 +229,19 @@ MoePlan bind_moe(Binder& binder, const std::string& prefix, NumericFormat expert
 
 GdnPlan bind_gdn(Binder& binder, const std::string& prefix) {
     return {
-        .a_log = bind_device(binder, prefix + "a_log", NumericFormat::BF16, kBf16Layout, {48}),
+        .a_log = bind_device(binder, prefix + "a_log", NumericFormat::BF16, kBf16Layout,
+                             {geometry::kGdnValueHeads}),
         .convolution = bind_device(binder, prefix + "convolution", NumericFormat::BF16, kBf16Layout,
-                                   {4, 10'240}),
-        .dt_bias = bind_device(binder, prefix + "dt_bias", NumericFormat::BF16, kBf16Layout, {48}),
+                                   {4, geometry::kGdnInQkv}),
+        .dt_bias = bind_device(binder, prefix + "dt_bias", NumericFormat::BF16, kBf16Layout,
+                               {geometry::kGdnValueHeads}),
         .a_b_projection = bind_device(binder, prefix + "a_b_projection", NumericFormat::BF16,
-                                      kBf16Layout, {96, 2'560}),
-        .norm = bind_device(binder, prefix + "norm", NumericFormat::BF16, kBf16Layout, {128}),
+                                      kBf16Layout, {geometry::kGdnAB, geometry::kHidden}),
+        .norm = bind_device(binder, prefix + "norm", NumericFormat::BF16, kBf16Layout,
+                            {geometry::kGdnValueDim}),
         .query_key_value_z =
             bind_device(binder, prefix + "query_key_value_z", NumericFormat::FP8_E4M3FN_ROW_F32,
-                        kFp8Layout, {16'384, 2'560}),
+                        kFp8Layout, {geometry::kGdnQkvZ, geometry::kHidden}),
         .output = bind_device(binder, prefix + "output", NumericFormat::FP8_E4M3FN_ROW_F32,
                               kFp8Layout, {2'560, 6'144}),
     };
