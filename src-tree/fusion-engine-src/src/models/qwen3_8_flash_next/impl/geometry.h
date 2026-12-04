@@ -21,6 +21,7 @@ inline constexpr int kExpertTopK  = 8;      // routed experts per token
 inline constexpr int kMoeInter    = 512;    // routed-expert intermediate width
 inline constexpr int kSharedInter = 512;    // shared-expert intermediate width
 inline constexpr int kHeadDim     = 256;
+inline constexpr int kPleRowsPerShard = 1'250'028;   // per PLE shard
 inline constexpr int kQsaHeads    = 16;
 inline constexpr int kQsaKvHeads  = 2;
 inline constexpr int kGdnKeyHeads = 16;   // linear_num_key_heads (both instances)
@@ -36,6 +37,7 @@ inline constexpr int kExpertTopK  = 10;
 inline constexpr int kMoeInter    = 640;
 inline constexpr int kSharedInter = 640;
 inline constexpr int kHeadDim     = 256;
+inline constexpr int kPleRowsPerShard = 2'500'012;   // per PLE shard
 inline constexpr int kQsaHeads    = 24;
 inline constexpr int kQsaKvHeads  = 2;   // 13312 = 2*6144 + 2*512 反推
 inline constexpr int kGdnKeyHeads = 16;   // linear_num_key_heads (both instances)
@@ -63,6 +65,7 @@ inline constexpr int kIndexerWidth   = kHidden / 4 + 128;               // 640 (
 inline constexpr int kIndexerWidth   = kHidden / 4;                     // 640
 #endif
 inline constexpr int kIndexerHeadDim = 128;                       // both instances
+inline constexpr int kPleWidth        = kHidden / 16;     // 160 / 128 u4 codes per row
 inline constexpr int kHcLowRank     = kHidden / 8;             // 320 (2560/8) / 256 (2048/8)
 inline constexpr int kGdnKeyDim      = 128;                       // linear_key_head_dim
 inline constexpr int kGdnValueDim    = 128;                       // linear_value_head_dim
@@ -81,6 +84,8 @@ inline constexpr int kGdnOut         = kGdnValueHeads * kGdnHeadDim;  // 6144 / 
 // the build fails instead of a container failing to bind at runtime.
 #ifndef NINFER_QWEN4_GEOMETRY
 static_assert(kHidden == 2560);
+static_assert(kPleRowsPerShard == 2'500'012);
+static_assert(kPleWidth == 160);
 static_assert(kTextLayers == 48);
 static_assert(kExperts == 512);
 static_assert(kMoeInter == 640);
@@ -101,6 +106,8 @@ static_assert(kHcLowRank == 320);
 static_assert(kGdnOut == 6144);
 #else
 static_assert(kHidden == 2048);
+static_assert(kPleRowsPerShard == 1'250'028);
+static_assert(kPleWidth == 128);
 static_assert(kTextLayers == 40);
 static_assert(kExperts == 256);
 static_assert(kMoeInter == 512);

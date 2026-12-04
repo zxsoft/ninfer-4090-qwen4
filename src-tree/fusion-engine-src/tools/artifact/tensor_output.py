@@ -13,6 +13,7 @@ from .codecs.fp8_row import encode_fp8_row_scaled
 from .codecs.nvfp4 import encode_nvfp4
 from .codecs.row_split import encode_row_split, split_row_planes
 from .formats import (
+    PackedU4Format,
     DirectFormat,
     Fp8RowFormat,
     GgufFormat,
@@ -21,6 +22,7 @@ from .formats import (
     get_format,
 )
 from .layouts import (
+    packed_u4_g16_geometry,
     block_scale_geometry,
     gguf_blocks_geometry,
     row_scale_geometry,
@@ -142,5 +144,17 @@ class TensorOutput:
                 self._divisors[index] = bytes(weight_divisor)
             elif self._divisors[index] != weight_divisor:
                 raise ValueError(f"{obj.id}: weight divisor changed between row blocks")
+        elif isinstance(self.format, PackedU4Format):
+            # PLE shard: a code plane (two 4-bit codes per byte) followed by a 256-aligned plane of
+            # binary16 scales, one per 16-column group. Mirrors QuantLayout::PackedU4G16.
+            g = packed_u4_g16_geometry(self.format, obj.shape)
+            k = g.k
+            packed = codes.contiguous().view(torch.uint8).reshape(rows, k // 2)
+            self.write_bytes(row_begin * (k // 2), packed.numpy().tobytes())
+            scale_block = scales.contiguous().to(torch.float16).reshape(rows, k // 16)
+            self.write_bytes(
+                g.scale_plane_offset + row_begin * (k // 16) * 2,
+                scale_block.numpy().tobytes(),
+            )
         else:
             raise TypeError(f"{obj.id}: direct format does not accept quantized codes")

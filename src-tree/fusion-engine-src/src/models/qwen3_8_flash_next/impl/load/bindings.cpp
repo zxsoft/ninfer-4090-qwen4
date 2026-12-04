@@ -354,7 +354,7 @@ PlePlan bind_ple(Binder& binder) {
     const std::string prefix = "text/layers/1/ple/";
     PlePlan out{
         .convolution = bind_device(binder, prefix + "convolution", NumericFormat::BF16, kBf16Layout,
-                                   {4, 10'240}),
+                                   {4, geometry::kConcat}),
         .key_projection = bind_device(binder, prefix + "key_projection", NumericFormat::BF16,
                                       kBf16Layout, {geometry::kConcat, geometry::kHidden}),
         .conv_norm =
@@ -375,7 +375,8 @@ PlePlan bind_ple(Binder& binder) {
     for (std::size_t shard = 0; shard < out.shards.size(); ++shard) {
         out.shards[shard] =
             bind_mapped(binder, prefix + "embedding/shards/" + std::to_string(shard),
-                        NumericFormat::U4Z8G16_F16S, kPleLayout, {2'500'012, 160});
+                        NumericFormat::U4Z8G16_F16S, kPleLayout,
+                        {geometry::kPleRowsPerShard, geometry::kPleWidth});
     }
     require_i64_values(binder, out.layer_multipliers, kPleLayerMultipliers, "PLE multipliers");
     require_i64_values(binder, out.ngram_head_offsets, kPleHeadOffsets, "PLE head offsets");
