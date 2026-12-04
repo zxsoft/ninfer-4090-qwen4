@@ -62,12 +62,16 @@ FlashNextPreflightReport preflight_text_file(const std::filesystem::path& path,
 }
 
 StandaloneLoadedModel::StandaloneLoadedModel(BindingPlan plan, artifact::MaterializedArtifact materialized)
-    : data_(std::make_unique<LoadedModelData>(std::move(plan), std::move(materialized))) {}
+    : data_(std::make_unique<LoadedModelData>(std::move(plan), std::move(materialized))) {
+    ple_metadata_ = data_->text.ple.index_metadata;
+}
 
 StandaloneLoadedModel::StandaloneLoadedModel(BindingPlan plan, artifact::MaterializedArtifact materialized,
                                              LoadQuantization quantization)
     : data_(std::make_unique<LoadedModelData>(std::move(plan), std::move(materialized),
-                                              quantization.output_head_fp8)) {}
+                                              quantization.output_head_fp8)) {
+    ple_metadata_ = data_->text.ple.index_metadata;
+}
 
 StandaloneLoadedModel StandaloneLoadedModel::load(const artifact::Reader& reader, DeviceContext& device,
                                                   LoadFeatures features, LoadQuantization quantization,

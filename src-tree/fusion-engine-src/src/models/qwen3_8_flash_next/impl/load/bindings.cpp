@@ -127,9 +127,9 @@ HyperMixerPlan bind_mixer(Binder& binder, const std::string& prefix,
                                     kBf16Layout, shape, enabled);
     };
     return {
-        .norm           = bind("norm", {10'240}),
-        .input_mix_down = bind("input_mix/down", {320, 10'240}),
-        .input_mix_up   = bind("input_mix/up", {10'240, 320}),
+        .norm           = bind("norm", {geometry::kConcat}),
+        .input_mix_down = bind("input_mix/down", {geometry::kHcLowRank, geometry::kConcat}),
+        .input_mix_up   = bind("input_mix/up", {geometry::kConcat, geometry::kHcLowRank}),
     };
 }
 
@@ -378,10 +378,6 @@ PlePlan bind_ple(Binder& binder) {
                         NumericFormat::U4Z8G16_F16S, kPleLayout,
                         {geometry::kPleRowsPerShard, geometry::kPleWidth});
     }
-    require_i64_values(binder, out.layer_multipliers, kPleLayerMultipliers, "PLE multipliers");
-    require_i64_values(binder, out.ngram_head_offsets, kPleHeadOffsets, "PLE head offsets");
-    require_i64_values(binder, out.ngram_head_vocab_sizes, kPleHeadVocabSizes,
-                       "PLE head vocabularies");
     return out;
 }
 

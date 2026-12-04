@@ -12,6 +12,10 @@
 #include <cstring>
 // WIN32_LEAN_AND_MEAN/NOMINMAX before windows.h: PrefetchVirtualMemory is the only Win32 call this
 // file needs, and the lean header avoids the min/max macros colliding with <algorithm>.
+// [LOCAL-PORT] Guarded for non-Windows builds: this header is Windows-only, and the shipped tree
+// included it unconditionally, which makes the whole target uncompilable on Linux/macOS. On other
+// platforms the one Windows-only acceleration path below is compiled out (see the #else stub).
+#if defined(_WIN32)
 #ifndef WIN32_LEAN_AND_MEAN
 #define WIN32_LEAN_AND_MEAN
 #endif
@@ -19,6 +23,7 @@
 #define NOMINMAX
 #endif
 #include <windows.h>
+#endif
 #include <thread>
 #include <chrono>
 #include <cstdio>
@@ -147,6 +152,9 @@ bool flash_next_ple_warm_enabled() {
 }
 
 [[nodiscard]] const char* memory_type_name(const void* address) {
+    // [LOCAL-PORT] VirtualQuery is Win32-only; this string only labels the diagnostic digest line,
+    // and off Windows the artifact spans are mmap'd file ranges, so MEM_MAPPED is the accurate word.
+#if defined(_WIN32)
     MEMORY_BASIC_INFORMATION info{};
     if (::VirtualQuery(address, &info, sizeof(info)) == 0) { return "QUERY_FAILED"; }
     switch (info.Type) {
@@ -155,6 +163,10 @@ bool flash_next_ple_warm_enabled() {
     case MEM_PRIVATE: return "MEM_PRIVATE";
     default: return "MEM_OTHER";
     }
+#else
+    static_cast<void>(address);
+    return "MEM_MAPPED";
+#endif
 }
 
 // A mapped read that cannot name its object is useless when it fails: the error it would otherwise
@@ -278,6 +290,11 @@ int pin_readfile_mode() {
     return mode;
 }
 
+// [LOCAL-PORT] The bulk-I/O helpers below are Win32-only (CreateFileW / ReadFile / independent
+// handles). Off Windows the caller falls back to memcpy from the artifact mapping, which is the
+// documented NINFER_FLASH_NEXT_PIN_READFILE=0 path -- correctness is identical, only the load
+// speed of the Qwen4-preview expert bank differs. Nothing on the qwen3_5 / 27B ternary line uses it.
+#if defined(_WIN32)
 std::wstring widen_utf8_path(const char* text) {
     if (text == nullptr || text[0] == '\0') { return {}; }
     const int needed = ::MultiByteToWideChar(CP_UTF8, 0, text, -1, nullptr, 0);
@@ -358,6 +375,29 @@ bool read_bank_from_file(const std::wstring& path, std::uint64_t file_offset, vo
     }
     return true;
 }
+#else
+// [LOCAL-PORT] Non-Windows stubs: keep the symbols the call site expects, always decline so the
+// caller uses the mapping+memcpy fallback.
+std::wstring widen_utf8_path(const char* text) {
+    if (text == nullptr || text[0] == '\0') { return {}; }
+    std::wstring out;
+    for (const char* p = text; *p != '\0'; ++p) {
+        out.push_back(static_cast<wchar_t>(static_cast<unsigned char>(*p)));
+    }
+    return out;
+}
+
+bool read_bank_from_file(const std::wstring& path, std::uint64_t file_offset, void* destination,
+                         std::size_t bytes, int mode, int lanes) {
+    static_cast<void>(path);
+    static_cast<void>(file_offset);
+    static_cast<void>(destination);
+    static_cast<void>(bytes);
+    static_cast<void>(mode);
+    static_cast<void>(lanes);
+    return false;
+}
+#endif
 
 Nvfp4ExpertBankView host_nvfp4_expert_bank_view(const artifact::MaterializedArtifact& backing,
                                                 artifact::ObjectHandle handle,
@@ -377,10 +417,16 @@ Nvfp4ExpertBankView host_nvfp4_expert_bank_view(const artifact::MaterializedArti
         return value != nullptr && value[0] != '\0' && std::strcmp(value, "0") != 0;
     }();
     if (read_ahead) {
+        // [LOCAL-PORT] PrefetchVirtualMemory is a Win32 hint; skipped off Windows.
+#if defined(_WIN32)
         WIN32_MEMORY_RANGE_ENTRY range{};
         range.VirtualAddress = const_cast<void*>(source);
         range.NumberOfBytes  = source_bytes;
         ::PrefetchVirtualMemory(::GetCurrentProcess(), 1, &range, 0);
+#else
+        static_cast<void>(source);
+        static_cast<void>(source_bytes);
+#endif
     }
 
     if (flash_next_experts_pinned_enabled()) {
@@ -613,6 +659,19 @@ PleWeights load_ple(const PlePlan& plan, const artifact::MaterializedArtifact& b
         } catch (const artifact::ArtifactError&) {
             out.table.shards[shard].file_offset = 0;
         }
+    }
+    // The n-gram index tables live in the artifact; copy them out of the mapping so the runtime
+    // stops relying on the compiled-in Flash-Next tables.
+    const auto copy_i64 = [&](const auto& handle, auto& destination) {
+        const auto bytes = mapped_bytes_named(backing, handle);
+        std::memcpy(destination.data(), bytes.data(),
+                    std::min<std::size_t>(bytes.size(), destination.size() * sizeof(std::int64_t)));
+    };
+    out.index_metadata = kPleIndexMetadata;
+    if (plan.layer_multipliers.index != std::numeric_limits<std::size_t>::max()) {
+        copy_i64(plan.layer_multipliers, out.index_metadata.multipliers);
+        copy_i64(plan.ngram_head_offsets, out.index_metadata.head_offsets);
+        copy_i64(plan.ngram_head_vocab_sizes, out.index_metadata.head_vocab_sizes);
     }
     if (hash_ple) {
         std::fprintf(stdout, "ple_hash shards=%llu bytes=%llu fnv1a64=%016llx\n",

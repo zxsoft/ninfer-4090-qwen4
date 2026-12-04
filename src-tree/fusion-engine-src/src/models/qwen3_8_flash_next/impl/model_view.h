@@ -4,6 +4,7 @@
 #include "core/weight.h"
 #include "core/tensor.h"
 #include "models/qwen3_8_flash_next/impl/expert_bank.h"
+#include "models/qwen3_8_flash_next/impl/ple_index.h"
 #include "models/qwen3_8_flash_next/impl/ple_table.h"
 
 #include <array>
@@ -93,6 +94,9 @@ struct PleWeights {
     Tensor query_norm;
     Weight value_projection;
     PleTableView table;
+    // Index/offset tables come from the artifact: the n-gram hash space differs per model size, so
+    // the compiled-in defaults are only a fallback for artifacts that do not carry them.
+    PleIndexMetadata index_metadata;
 };
 
 struct MtpModelView {
