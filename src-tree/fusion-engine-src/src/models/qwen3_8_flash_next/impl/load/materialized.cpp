@@ -612,9 +612,10 @@ GdnWeights load_gdn(const GdnPlan& plan, const artifact::MaterializedArtifact& b
 AttentionWeights load_attention(const AttentionPlan& plan,
                                 const artifact::MaterializedArtifact& backing) {
     return {
-        .indexer_query_key    = bf16_weight(backing, plan.indexer_query_key, 640, 2'560),
-        .indexer_key_norm     = bf16_tensor(backing, plan.indexer_key_norm, {128}),
-        .indexer_query_norm   = bf16_tensor(backing, plan.indexer_query_norm, {128}),
+        .indexer_query_key    = bf16_weight(backing, plan.indexer_query_key, geometry::kIndexerWidth,
+                                   geometry::kHidden),
+        .indexer_key_norm     = bf16_tensor(backing, plan.indexer_key_norm, {geometry::kIndexerHeadDim}),
+        .indexer_query_norm   = bf16_tensor(backing, plan.indexer_query_norm, {geometry::kIndexerHeadDim}),
         .key_norm             = bf16_tensor(backing, plan.key_norm, {256}),
         .query_norm           = bf16_tensor(backing, plan.query_norm, {256}),
         .query_gate_key_value = fp8_weight(backing, plan.query_gate_key_value, 13'312, 2'560),
@@ -639,12 +640,14 @@ constexpr std::uint64_t fnv_offset_basis = 14695981039346656037ULL;
 
 PleWeights load_ple(const PlePlan& plan, const artifact::MaterializedArtifact& backing) {
     PleWeights out{
-        .convolution      = bf16_tensor(backing, plan.convolution, {10'240, 4}),
-        .key_projection   = bf16_weight(backing, plan.key_projection, 10'240, 2'560),
-        .conv_norm        = bf16_tensor(backing, plan.conv_norm, {10'240}),
-        .key_norm         = bf16_tensor(backing, plan.key_norm, {10'240}),
-        .query_norm       = bf16_tensor(backing, plan.query_norm, {10'240}),
-        .value_projection = bf16_weight(backing, plan.value_projection, 2'560, 2'560),
+        .convolution = bf16_tensor(backing, plan.convolution, {geometry::kConcat, 4}),
+        .key_projection =
+            bf16_weight(backing, plan.key_projection, geometry::kConcat, geometry::kHidden),
+        .conv_norm  = bf16_tensor(backing, plan.conv_norm, {geometry::kConcat}),
+        .key_norm   = bf16_tensor(backing, plan.key_norm, {geometry::kConcat}),
+        .query_norm = bf16_tensor(backing, plan.query_norm, {geometry::kConcat}),
+        .value_projection =
+            bf16_weight(backing, plan.value_projection, geometry::kHidden, geometry::kHidden),
     };
     // The PLE table is the one tensor this run keeps on the host, so its bytes are the ones a
     // stage-1 reading has to tie back to the artifact. Gated, because hashing 29.8 GiB of spans
@@ -734,9 +737,10 @@ VisionModelView load_vision(const VisionPlan& plan, const artifact::Materialized
 AttentionWeights load_mtp_attention(const AttentionPlan& plan,
                                     const artifact::MaterializedArtifact& backing) {
     return {
-        .indexer_query_key    = bf16_weight(backing, plan.indexer_query_key, 640, 2'560),
-        .indexer_key_norm     = bf16_tensor(backing, plan.indexer_key_norm, {128}),
-        .indexer_query_norm   = bf16_tensor(backing, plan.indexer_query_norm, {128}),
+        .indexer_query_key    = bf16_weight(backing, plan.indexer_query_key, geometry::kIndexerWidth,
+                                   geometry::kHidden),
+        .indexer_key_norm     = bf16_tensor(backing, plan.indexer_key_norm, {geometry::kIndexerHeadDim}),
+        .indexer_query_norm   = bf16_tensor(backing, plan.indexer_query_norm, {geometry::kIndexerHeadDim}),
         .key_norm             = bf16_tensor(backing, plan.key_norm, {256}),
         .query_norm           = bf16_tensor(backing, plan.query_norm, {256}),
         .query_gate_key_value = bf16_weight(backing, plan.query_gate_key_value, 13'312, 2'560),

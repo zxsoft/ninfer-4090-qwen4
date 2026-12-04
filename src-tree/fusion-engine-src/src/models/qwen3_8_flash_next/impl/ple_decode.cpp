@@ -65,6 +65,32 @@ void flash_next_ple_decode(const Tensor& hidden, const Tensor& gathered_embeddin
         !exact_tensor(destination_slots, DType::I32, batch) ||
         !exact_tensor(convolution_states, DType::BF16, static_cast<std::size_t>(geometry::kConcat), 9, state_slots) ||
         state_slots <= 0 || stream == nullptr) {
+        if (std::getenv("NINFER_DEBUG_KV") != nullptr) {
+            const auto chk = [](const char* name, bool ok) {
+                if (!ok) { std::fprintf(stderr, "[ple-fail] %s\n", name); }
+            };
+            chk("key_projection",
+                exact_bf16_weight(weights.key_projection, static_cast<std::size_t>(geometry::kConcat),
+                                  geometry::kHidden));
+            chk("value_projection",
+                exact_bf16_weight(weights.value_projection, geometry::kHidden, geometry::kHidden));
+            chk("query_norm", exact_tensor(weights.query_norm, DType::BF16, geometry::kConcat));
+            chk("key_norm", exact_tensor(weights.key_norm, DType::BF16, geometry::kConcat));
+            chk("conv_norm", exact_tensor(weights.conv_norm, DType::BF16, geometry::kConcat));
+            chk("convolution", exact_tensor(weights.convolution, DType::BF16,
+                                            static_cast<std::size_t>(geometry::kConcat), 4));
+            chk("src_slots", exact_tensor(source_slots, DType::I32, batch));
+            chk("dst_slots", exact_tensor(destination_slots, DType::I32, batch));
+            chk("conv_states", exact_tensor(convolution_states, DType::BF16,
+                                            static_cast<std::size_t>(geometry::kConcat), 9,
+                                            state_slots));
+            std::fprintf(stderr, "[ple] conv=(%d,%d) keyp=(%d,%d) valp=(%d,%d) states=(%d,%d,%d)\n",
+                         weights.convolution.ne[0], weights.convolution.ne[1],
+                         weights.key_projection.n, weights.key_projection.k,
+                         weights.value_projection.n, weights.value_projection.k,
+                         convolution_states.ne[0], convolution_states.ne[1],
+                         convolution_states.ne[2]);
+        }
         throw std::invalid_argument("Flash-Next PLE received an invalid exact target view");
     }
 
