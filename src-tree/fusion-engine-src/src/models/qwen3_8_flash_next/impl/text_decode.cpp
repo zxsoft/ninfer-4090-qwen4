@@ -348,11 +348,50 @@ void flash_next_text_decode_core(const TextModelView& model, const Tensor& embed
         // At layer 1: evaluate PLE neural injection and add residual
         if (layer == 1) {
             emit_state("ple_gathered", gathered_ple_embedding);
+            if (std::getenv("NINFER_DEBUG_SAMPLE") != nullptr) {
+                const std::size_t n = static_cast<std::size_t>(gathered_ple_embedding.ne[0]) *
+                                      gathered_ple_embedding.ne[1];
+                std::vector<std::uint16_t> host(n);
+                cudaMemcpyAsync(host.data(), gathered_ple_embedding.data, n * sizeof(std::uint16_t),
+                                cudaMemcpyDeviceToHost, stream);
+                cudaStreamSynchronize(stream);
+                std::size_t bad = 0; float lo = 0.0F, hi = 0.0F; std::size_t fin = 0;
+                for (std::size_t i = 0; i < n; ++i) {
+                    const std::uint32_t bits = static_cast<std::uint32_t>(host[i]) << 16U;
+                    float v = 0.0F; std::memcpy(&v, &bits, sizeof(v));
+                    if (!std::isfinite(v)) { ++bad; continue; }
+                    if (fin == 0) { lo = hi = v; } else { lo = std::min(lo, v); hi = std::max(hi, v); }
+                    ++fin;
+                }
+                std::fprintf(stderr, "[ple-gather] ne=(%d,%d) bad=%zu lo=%.4f hi=%.4f\n",
+                             gathered_ple_embedding.ne[0], gathered_ple_embedding.ne[1], bad, lo, hi);
+            }
             flash_next_ple_decode(round_ws.hyper_hidden, gathered_ple_embedding, model.ple,
                                   source_slots, destination_slots, state.ple_convolution_states,
                                   workspace, round_ws.ple_injection, stream,
                                   aliased_recurrent_scan);
             emit_state("ple_injection", round_ws.ple_injection);
+            if (std::getenv("NINFER_DEBUG_SAMPLE") != nullptr) {
+                const auto repP = [&](const char* label, const Tensor& t) {
+                    const std::size_t n = static_cast<std::size_t>(t.ne[0]) * t.ne[1];
+                    std::vector<std::uint16_t> host(n);
+                    cudaMemcpyAsync(host.data(), t.data, n * sizeof(std::uint16_t),
+                                    cudaMemcpyDeviceToHost, stream);
+                    cudaStreamSynchronize(stream);
+                    std::size_t bad = 0; float lo = 0.0F, hi = 0.0F; std::size_t fin = 0;
+                    for (std::size_t i = 0; i < n; ++i) {
+                        const std::uint32_t bits = static_cast<std::uint32_t>(host[i]) << 16U;
+                        float v = 0.0F; std::memcpy(&v, &bits, sizeof(v));
+                        if (!std::isfinite(v)) { ++bad; continue; }
+                        if (fin == 0) { lo = hi = v; } else { lo = std::min(lo, v); hi = std::max(hi, v); }
+                        ++fin;
+                    }
+                    std::fprintf(stderr, "[ple] %s ne=(%d,%d) bad=%zu lo=%.4f hi=%.4f\n", label,
+                                 t.ne[0], t.ne[1], bad, lo, hi);
+                };
+                repP("ple_injection", round_ws.ple_injection);
+                repP("hyper_hidden", round_ws.hyper_hidden);
+            }
             ops::residual_add(round_ws.ple_injection, round_ws.hyper_hidden, stream);
             emit_state("hyper_after_ple", round_ws.hyper_hidden);
         }
@@ -535,9 +574,12 @@ void flash_next_text_decode_core(const TextModelView& model, const Tensor& embed
     emit_state("final_hidden", final_hidden);
 
     if (out_hyper_hidden != nullptr && out_hyper_hidden->data != nullptr) {
-        CUDA_CHECK(cudaMemcpyAsync(out_hyper_hidden->data, round_ws.hyper_hidden.data,
-                                   10'240ULL * batch * sizeof(std::uint16_t),
-                                   cudaMemcpyDeviceToDevice, stream));
+        // Width is the four hyper streams (kConcat); the literal here was Flash-Next's 10'240, so on
+        // Qwen4 (8'192) the copy ran 2'048 elements past both buffers and corrupted its neighbours.
+        CUDA_CHECK(cudaMemcpyAsync(
+            out_hyper_hidden->data, round_ws.hyper_hidden.data,
+            static_cast<std::size_t>(geometry::kConcat) * batch * sizeof(std::uint16_t),
+            cudaMemcpyDeviceToDevice, stream));
     }
 
     // 4. Output head linear projection -> logits [248320, B]
