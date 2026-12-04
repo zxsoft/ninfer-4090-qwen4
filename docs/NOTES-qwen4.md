@@ -1497,3 +1497,17 @@ stream_offset = stream*kHidden、in_stream = hidden + token*kConcat + stream_off
 "第 2 轮一开始就崩" 的说法需要修正为"**第 2 轮的中后段**"。
 这与之前 memcheck 干净、位置漂移的现象一致 —— 是某个累积性的状态
 （KV 页表扩展、expert slot 复用、或 staging 环槽轮转）在跨轮时越界。
+
+## 第 190 轮：增大 expert 环槽数无效
+
+尝试 `NINFER_FLASH_NEXT_EXPERTS_SLOTS=128`（默认更小），
+崩溃位置与频率不变（仍在第 2 轮中后段、`expert_staging.cpp:2190`）。
+**"环槽复用不足" 的假设不成立。**
+
+### 建议后续优先验证的两项
+
+1. **KV 页表扩展**：第 2 轮 `active_blocks` 从 1 变 2 时，若 `table_rows` /
+   `logical_pages` 的驻留映射未同步扩充，QSA 的 `table[token/64]` 会读到
+   未映射页 → 位置漂移的非法访问（与现象最吻合）。
+2. **staging 的 host 侧 landing 目标**：`PinnedArray` 的 landing 缓冲若按
+   Flash-Next 的路径数/专家数分配，在 Qwen4 更大 batch 下会溢出。
