@@ -589,3 +589,46 @@ binder_port.h  require_resource("frontend/preprocessor_config.json")   ← 报�
 1. Flash-Next 的加载计划里，`preprocessor_config_json` / `video_preprocessor_config_json`
    在产物无 vision 组件时置空（不请求）
 2. `processor_options()` 见到空串直接返回默认 options（不解析、不校验）
+
+## 2026-12-06（目标轮 22–23）：格式不匹配定位到具体机制
+
+### 诊断输出（已加进 binder.cpp）
+
+```
+text/output_head: representation does not match its mathematical value type
+  (artifact format id 2, binding expects id 4)
+```
+
+对照 `src/core/weight.h`：`2 = Q6_G64_FP16`，`4 = BF16`。
+
+### 产物的 bindings 表（离线核对，无需重转）
+
+```
+bindings 数量 31645，前 5 个：
+  text/token_embedding          → {"object":"weight/000230"}
+  text/output_head              → {"object":"weight/000231"}
+  text/hyper_connection/norm
+  text/hyper_connection/input_mix/down
+  text/hyper_connection/input_mix/up
+```
+
+**结论：混合器三件套在产物里是存在的**（轮 18 我说"没有"是查了 objects 而非 bindings）。
+
+### 真正的机制
+
+- 产物绑定到 `weight/000231`，其 QType = Q6（id 2）
+- 引擎侧 `bind_declared_or_bf16()` 调用 `binder.find("text/output_head")`，**返回 nullptr**，
+  于是回退到 BF16（id 4）→ 与产物不符 → 报错
+
+即：`Binder::find()` 查不到 manifest 里已有的 binding。可能是"惰性注册"——find 只认识
+已被绑定过的张量，而不是 manifest 的 bindings 表。
+
+### 下轮的两条路
+
+1. **让 bind_declared_or_bf16 直接读 manifest**：
+   `binder.reader().directory().bindings` 取 parts[0].object，再用
+   `reader.geometry(object).format` 得到真实 QType（layout 需要另找来源）
+2. **让 recipe 真的输出 bf16**：先确认 `recipe.assign(name, format="bf16")` 是否被接受，
+   以及是否被 `_optional` 覆盖（轮 22 的改动没生效，说明其中一环有问题）
+
+路线 1 更稳：不依赖 recipe 的行为，直接让引擎尊重产物声明。
