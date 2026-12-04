@@ -403,7 +403,7 @@ void flash_next_text_decode_core(const TextModelView& model, const Tensor& embed
         }
         flash_next_hyper_prepare(round_ws.hyper_hidden, model.layers[layer].attention_hyper,
                                  round_ws.hyper_scratch, round_ws.block_input, stream);
-        if (std::getenv("NINFER_DEBUG_SAMPLE") != nullptr && layer < 2) {
+        if (std::getenv("NINFER_DEBUG_SAMPLE") != nullptr && layer >= 37) {
             const auto rep = [&](const char* label, const Tensor& t) {
                 const std::size_t n = static_cast<std::size_t>(t.ne[0]) * t.ne[1];
                 std::vector<std::uint16_t> host(n);
@@ -459,7 +459,7 @@ void flash_next_text_decode_core(const TextModelView& model, const Tensor& embed
                                   stream, aliased_recurrent_scan);
         }
         emit_state(prefix + "attn_block_output", round_ws.block_output);
-        if (std::getenv("NINFER_DEBUG_SAMPLE") != nullptr && layer < 2) {
+        if (std::getenv("NINFER_DEBUG_SAMPLE") != nullptr && layer >= 37) {
             const auto rep = [&](const char* label, const Tensor& t) {
                 const std::size_t n = static_cast<std::size_t>(t.ne[0]) * t.ne[1];
                 std::vector<std::uint16_t> host(n);

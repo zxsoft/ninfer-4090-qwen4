@@ -799,3 +799,27 @@ kGdnLayers-1 / kQsaLayers-1 计算，或 slot 索引用了 0 基与 1 基混用�
 下一步：核对 `convolution_states` / `qsa_attention_caches` 的槽位总数与
 `source_slot`/`destination_slot` 的取值范围（gdn.cpp:209 的边界检查用
 `state_slots`），以及第 38/39 层传入的 slot 值。
+
+## 第 153 轮：NaN 出在第 38 层的 GDN 注意力内部（输入干净）
+
+把逐层探针条件改成 `layer >= 37` 后的实测（decode，tokens=1）：
+
+```
+[layerA] 37/38/39: bad 只出现在 38、39
+[A-out] layer=37 block_input bad=0 / attention bad=0
+[A-out] layer=38 block_input bad=0  lo=-2.44 hi=5.78   ← 输入干净
+[A-out] layer=38 attention    bad=2048                 ← GDN 输出全 NaN
+```
+
+即：**第 38 层（gdn_ordinal = 29，30 个 GDN 层的最后一个）的 GDN 解码
+在干净输入上直接产出 NaN**，随后污染 39 层与 mixer。
+
+关键对照：同样的权重在第 38 层 **prefill**（tokens=23）时完全正常，
+所以不是权重问题，而是 **decode 专用的 GDN 单 token 内核**在该层（最后一个
+GDN 槽位）出问题。
+
+下一步（精确定位）：
+1. 在 `flash_next_gdn_decode` 入口打印 `gdn_idx`、`source_slot`、`destination_slot`、
+   conv state 的 bad 计数 —— 确认是状态读到 NaN 还是 kernel 计算产生 NaN；
+2. 若状态为 NaN，检查 prefill 是否只为前 29 个 GDN 层写了 conv/ssm 状态
+   （例如 prefill 的 GDN 循环上界或 slot 长度用了 29 / kGdnLayers-1）。
