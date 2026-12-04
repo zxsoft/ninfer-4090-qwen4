@@ -1,6 +1,8 @@
 ﻿#include "models/qwen3_8_flash_next/impl/hyper_connection.h"
 
 #include "core/layout.h"
+#include <cstdio>
+#include <cstdlib>
 #include "models/qwen3_8_flash_next/impl/geometry.h"
 #include "models/qwen3_8_flash_next/impl/hyper_connection_kernels.h"
 
@@ -80,6 +82,11 @@ std::size_t flash_next_hyper_workspace_capacity_bytes(std::int32_t min_tokens,
 void flash_next_hyper_prepare(const Tensor& hidden, const HyperConnectionWeights& weights,
                               FlashNextHyperWorkspace& scratch, Tensor& block_input,
                               cudaStream_t stream) {
+    if (std::getenv("NINFER_DEBUG_SAMPLE") != nullptr) {
+        static int call = 0;
+        std::fprintf(stderr, "[mix-api] call=%d tokens=%d h=%p out=%p caller=%p\n", ++call,
+                     hidden.ne[1], hidden.data, block_input.data, __builtin_return_address(0));
+    }
     validate_common(hidden, block_input, scratch);
     if (!exact_norm(weights.norm) || !exact_bf16_weight(weights.input_mix_down, geometry::kHcLowRank, geometry::kConcat) ||
         !exact_bf16_weight(weights.input_mix_up, static_cast<std::size_t>(geometry::kConcat),
