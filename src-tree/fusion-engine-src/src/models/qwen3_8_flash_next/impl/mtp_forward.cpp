@@ -1,6 +1,7 @@
 ﻿#include "models/qwen3_8_flash_next/impl/mtp_forward.h"
 
 #include "core/device.h"
+#include "models/qwen3_8_flash_next/impl/geometry.h"
 #include "ninfer/ops/argmax.h"
 #include "ninfer/ops/linear.h"
 #include "ninfer/ops/rmsnorm.h"
@@ -78,11 +79,11 @@ std::size_t flash_next_mtp_teacher_workspace_capacity_bytes(int tokens) {
     {
         const auto scope = layout.scope();
         (void)layout.alloc(DType::BF16, {640, tokens}, 256);
-        (void)layout.alloc(DType::BF16, {13'312, tokens}, 256);
+        (void)layout.alloc(DType::BF16, {geometry::kQsaQkvFused, tokens}, 256);
         (void)layout.alloc(DType::BF16, {512, tokens}, 256);
         (void)layout.alloc(DType::BF16, {512, tokens}, 256);
         (void)layout.alloc_bytes(ops::linear_workspace_capacity_bytes(
-            QType::BF16, 13'312, 2'560, ops::LinearPolicy::A16Only, 1, tokens), 256);
+            QType::BF16, geometry::kQsaQkvFused, geometry::kHidden, ops::LinearPolicy::A16Only, 1, tokens), 256);
     }
     return layout.peak_bytes(256);
 }
@@ -107,7 +108,7 @@ void flash_next_mtp_teacher_extend(const MtpModelView& mtp, const Tensor& embedd
         flash_next_hyper_prepare(ws.hyper_hidden, mtp.attention_hyper, ws.hyper,
                                  ws.attention_input, stream);
         Tensor indexer_projected = workspace.alloc(DType::BF16, {640, tokens}, 256);
-        Tensor attention_projected = workspace.alloc(DType::BF16, {13'312, tokens}, 256);
+        Tensor attention_projected = workspace.alloc(DType::BF16, {geometry::kQsaQkvFused, tokens}, 256);
         Tensor key = workspace.alloc(DType::BF16, {512, tokens}, 256);
         Tensor value = workspace.alloc(DType::BF16, {512, tokens}, 256);
         ops::linear(ws.attention_input, mtp.attention.indexer_query_key, indexer_projected,

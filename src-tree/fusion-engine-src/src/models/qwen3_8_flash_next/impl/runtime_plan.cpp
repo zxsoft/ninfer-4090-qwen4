@@ -15,20 +15,29 @@ namespace ninfer::models::qwen3_8_flash_next::detail {
 
 namespace {
 
-template <typename T>
-T checked_add(T a, T b) {
-    if (b > 0 && a > std::numeric_limits<T>::max() - b) {
+// [LOCAL-PORT] The upstream single-parameter form forces both arguments to the SAME type, which
+// breaks on Linux only because `std::size_t` is `unsigned long` there while the literals are
+// `unsigned long long` (on MSVC both are `unsigned long long`). Taking the operands as separate
+// template parameters keeps every existing call -- including the explicit `checked_mul<std::size_t>`
+// ones -- valid and keeps the overflow guard in 64-bit arithmetic.
+template <typename T = std::size_t, typename A, typename B>
+T checked_add(A a, B b) {
+    const std::uint64_t x = static_cast<std::uint64_t>(a);
+    const std::uint64_t y = static_cast<std::uint64_t>(b);
+    if (y > 0 && x > std::numeric_limits<std::uint64_t>::max() - y) {
         throw std::overflow_error("runtime plan: integer addition overflow");
     }
-    return a + b;
+    return static_cast<T>(x + y);
 }
 
-template <typename T>
-T checked_mul(T a, T b) {
-    if (a > 0 && b > 0 && a > std::numeric_limits<T>::max() / b) {
+template <typename T = std::size_t, typename A, typename B>
+T checked_mul(A a, B b) {
+    const std::uint64_t x = static_cast<std::uint64_t>(a);
+    const std::uint64_t y = static_cast<std::uint64_t>(b);
+    if (x > 0 && y > 0 && x > std::numeric_limits<std::uint64_t>::max() / y) {
         throw std::overflow_error("runtime plan: integer multiplication overflow");
     }
-    return a * b;
+    return static_cast<T>(x * y);
 }
 
 std::size_t checked_align_up_256(std::size_t bytes) {
@@ -125,10 +134,14 @@ compute_fixed_base_bytes(const FlashNextRuntimeConfig& config, std::uint32_t res
     const std::size_t cache_layers = kFullAttentionLayers +
                                     (config.speculative_draft_tokens > 0 ? 1ULL : 0ULL);
 
+    // [LOCAL-PORT] Explicit template argument: `36ULL` is `unsigned long long` while std::size_t is
+    // `unsigned long` on Linux (it is the same type on MSVC, which is why upstream compiled), so
+    // deduction from the two arguments conflicts there.
     recurrent_state_bytes = checked_add(
-        checked_add(checked_mul(36ULL, single_gdn_conv), checked_mul(36ULL, single_gdn_ssm)),
-        checked_add(ple_conv, checked_add(checked_mul(cache_layers, single_raw_keys),
-                                          checked_mul(cache_layers, single_raw_pos))));
+        checked_add(checked_mul<std::size_t>(36ULL, single_gdn_conv),
+                    checked_mul<std::size_t>(36ULL, single_gdn_ssm)),
+        checked_add(ple_conv, checked_add(checked_mul<std::size_t>(cache_layers, single_raw_keys),
+                                          checked_mul<std::size_t>(cache_layers, single_raw_pos))));
     if (config.speculative_draft_tokens > 0) {
         recurrent_state_bytes = checked_add(recurrent_state_bytes, checked_align_up_256(
             10'240ULL * sizeof(std::uint16_t) * resolved_state_slots));

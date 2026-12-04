@@ -52,6 +52,26 @@
 #include <intrin.h>  // __cpuidex: the one-shot isa self-attestation on the phase-II instr line
 #endif
 
+// [LOCAL-PORT] VPDPBUSD (`_mm_dpbusd_avx_epi32` / `_mm256_dpbusd_avx_epi32`) is AVX-VNNI or
+// AVX512-VNNI. MSVC's x64 baseline hides that dependency; GCC/Clang declare the intrinsics only
+// under the VNNI target and this host (i9-13900KF, AVX2 only) cannot execute them. The shims below
+// give the SAME exact integer operation with SSSE3/AVX2 (maddubs pairs -> madd to int32 -> add),
+// bit-identical for the code ranges this file uses because every pair sum stays inside int16 (the
+// call sites document the bound), so the saturating maddubs can never clamp. Renaming the call
+// sites is required rather than redefining the intrinsic: GCC already declares it.
+#if !defined(__AVX512VNNI__) && !defined(__AVXVNNI__)
+[[nodiscard]] inline __m128i ninfer_port_dpbusd_128(__m128i acc, __m128i u, __m128i s) noexcept {
+    const __m128i pairs = _mm_maddubs_epi16(u, s);
+    return _mm_add_epi32(acc, _mm_madd_epi16(pairs, _mm_set1_epi16(1)));
+}
+[[nodiscard]] inline __m256i ninfer_port_dpbusd_256(__m256i acc, __m256i u, __m256i s) noexcept {
+    const __m256i pairs = _mm256_maddubs_epi16(u, s);
+    return _mm256_add_epi32(acc, _mm256_madd_epi16(pairs, _mm256_set1_epi16(1)));
+}
+#define _mm_dpbusd_avx_epi32(acc, u, s) ninfer_port_dpbusd_128((acc), (u), (s))
+#define _mm256_dpbusd_avx_epi32(acc, u, s) ninfer_port_dpbusd_256((acc), (u), (s))
+#endif
+
 namespace ninfer::models::qwen3_8_flash_next::detail::cpu_expert {
 
 // ------------------------------------------------------------------------------------------------

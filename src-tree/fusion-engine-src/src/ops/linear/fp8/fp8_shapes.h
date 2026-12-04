@@ -24,4 +24,6 @@ extern const Fp8LinearShape kFp8N248320K5120;
 extern const Fp8LinearShape kFp8N13312K2560;
 extern const Fp8LinearShape kFp8N16384K2560;
 extern const Fp8LinearShape kFp8N2560K6144;
+extern const Fp8LinearShape kFp8N9216K2048;
+extern const Fp8LinearShape kFp8N2048K4096;
 } // namespace ninfer::ops::detail

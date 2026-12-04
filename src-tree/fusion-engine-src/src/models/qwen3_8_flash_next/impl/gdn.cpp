@@ -1,4 +1,5 @@
 #include "models/qwen3_8_flash_next/impl/gdn.h"
+#include "models/qwen3_8_flash_next/impl/geometry.h"
 
 #include "ninfer/ops/causal_conv1d_silu.h"
 #include "ninfer/ops/gated_delta_net.h"
@@ -10,6 +11,7 @@
 #include "models/qwen3_8_flash_next/impl/gdn_workspace.h"
 #include "models/qwen3_8_flash_next/impl/stage_ledger.h"
 
+#include <algorithm> // [LOCAL-PORT] std::max({...})/std::min({...})
 #include <cmath>
 #include <cstdint>
 #include <stdexcept>
@@ -73,9 +75,9 @@ std::size_t flash_next_gdn_workspace_capacity_bytes(std::int32_t min_batch,
     {
         auto scope = layout.scope();
         const std::size_t qkvz_ws = ops::linear_workspace_capacity_bytes(
-            QType::FP8_E4M3FN_ROW_BF16, 16'384, 2'560, ops::LinearPolicy::AllowA8, 1, max_batch);
+            QType::FP8_E4M3FN_ROW_BF16, geometry::kGdnQkvZ, geometry::kHidden, ops::LinearPolicy::AllowA8, 1, max_batch);
         const std::size_t out_ws = ops::linear_workspace_capacity_bytes(
-            QType::FP8_E4M3FN_ROW_BF16, 2'560, 6'144, ops::LinearPolicy::AllowA8, 1, max_batch);
+            QType::FP8_E4M3FN_ROW_BF16, geometry::kHidden, geometry::kQsaOut, ops::LinearPolicy::AllowA8, 1, max_batch);
         const std::size_t gdn_op_ws =
             ops::gated_delta_net_workspace_capacity_bytes(16, 48, true, max_batch, max_batch);
         (void)layout.alloc_bytes(std::max({qkvz_ws, out_ws, gdn_op_ws}), 256);
@@ -105,8 +107,8 @@ void flash_next_gdn_decode(const Tensor& input, const GdnWeights& weights,
         !exact_tensor(weights.dt_bias, DType::BF16, 48) ||
         !exact_bf16_weight(weights.a_b_projection, 96, 2'560) ||
         !exact_tensor(weights.norm, DType::BF16, 128) ||
-        !exact_fp8_f32_weight(weights.query_key_value_z, 16'384, 2'560) ||
-        !exact_fp8_f32_weight(weights.output, 2'560, 6'144) || stream == nullptr) {
+        !exact_fp8_f32_weight(weights.query_key_value_z, geometry::kGdnQkvZ, geometry::kHidden) ||
+        !exact_fp8_f32_weight(weights.output, geometry::kHidden, geometry::kQsaOut) || stream == nullptr) {
         throw std::invalid_argument("Flash-Next GDN received an invalid exact target view");
     }
 
@@ -171,8 +173,8 @@ void flash_next_gdn_prefill_chunk(const Tensor& input, const GdnWeights& weights
         !exact_tensor(weights.dt_bias, DType::BF16, 48) ||
         !exact_bf16_weight(weights.a_b_projection, 96, 2'560) ||
         !exact_tensor(weights.norm, DType::BF16, 128) ||
-        !exact_fp8_f32_weight(weights.query_key_value_z, 16'384, 2'560) ||
-        !exact_fp8_f32_weight(weights.output, 2'560, 6'144) ||
+        !exact_fp8_f32_weight(weights.query_key_value_z, geometry::kGdnQkvZ, geometry::kHidden) ||
+        !exact_fp8_f32_weight(weights.output, geometry::kHidden, geometry::kQsaOut) ||
         source_slot < 0 || source_slot >= state_slots || destination_slot < 0 ||
         destination_slot >= state_slots || stream == nullptr) {
         throw std::invalid_argument("Flash-Next GDN prefill chunk received an invalid view");

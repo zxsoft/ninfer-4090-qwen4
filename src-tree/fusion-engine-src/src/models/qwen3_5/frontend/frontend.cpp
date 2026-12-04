@@ -741,6 +741,10 @@ public:
             }
         }
         std::vector<TokenId> encoded = tokenizer->encode(control_suffix);
+        if (std::getenv("NINFER_DEBUG_TOK") != nullptr) {
+            std::fprintf(stderr, "[tok] suffix_len=%zu ids=%zu vocab=%d\n", control_suffix.size(),
+                         encoded.size(), static_cast<int>(tokenizer->vocab_size()));
+        }
         if (encoded.empty()) {
             throw std::invalid_argument(std::string("Qwen tokenizer cannot encode the ") +
                                         control_name);
@@ -749,6 +753,12 @@ public:
             tokenizer->decode(encoded, fi::DecodeOptions{.skip_special_tokens = false});
         const std::string presented =
             tokenizer->decode(encoded, fi::DecodeOptions{.skip_special_tokens = true});
+        if (std::getenv("NINFER_DEBUG_TOK") != nullptr) {
+            std::fprintf(stderr, "[tok] exact_len=%zu want_len=%zu match=%d presented_has_close=%d\n",
+                         exact.size(), control_suffix.size(), exact == control_suffix ? 1 : 0,
+                         presented.find(kThinkClose) != std::string::npos ? 1 : 0);
+            std::fprintf(stderr, "[tok] exact_head=%.60s\n", exact.c_str());
+        }
         if (exact != control_suffix || presented.find(kThinkClose) == std::string::npos) {
             throw std::invalid_argument(std::string("Qwen tokenizer cannot present the ") +
                                         control_name);
