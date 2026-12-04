@@ -231,3 +231,41 @@ error: missing logical parameter text/final_norm
 
 注：Qwen4 的 QSA 层是 `self_attn`（q/k/v/o 分开），而 Flash-Next binder 用融合的 `attention/qkv`。
 recipe 里需要做融合（拼接 q/k/v），或给 binder 加拆分形式——前者更简单，转换器本来就做这类重排。
+
+## 2026-12-04 夜（目标轮 1）：几何常量头落地
+
+新增 `impl/geometry.h`：**一套常量、两个实例**，用编译开关切换：
+
+```
+默认（无宏）                  = Qwen3.8-Flash-Next
+  kHidden 2560 / kTextLayers 48 / kExperts 512 / kMoeInter 640 / kQsaHeads 24 / kGdnValueHeads 48
+
+-DNINFER_QWEN4_GEOMETRY       = Qwen4-35B-A3B
+  kHidden 2048 / kTextLayers 40 / kExperts 256 / kMoeInter 512 / kQsaHeads 16 / kGdnValueHeads 32
+```
+
+派生量也收进头里：`kConcat = kHidden*4`（10240/8192）、`kExpertGateUp = 2*kMoeInter`（1280/1024）、
+`kQsaQkv = kQsaHeads*kHeadDim`、`kIndexerWidth = kHidden/4`（640/512）。
+
+**为什么用编译开关而不是运行期参数化**：kernel 里的 `kHidden` 是编译期常量（smem 尺寸、warp 布局都依赖它），
+运行期参数化等于重写 kernel。我们只需要跑 Qwen4，不必让同一份二进制同时支持两种几何。
+
+已完成接线：`bindings.cpp` 的 `router` / `shared_expert/*` / `experts/*` 形状改为读常量，默认构建编译通过、
+行为不变（commit 11edc62）。
+
+### bindings.cpp 剩余字面量（按语义分类，待接线）
+
+| 行 | 字面量 | 语义 | Qwen4 值 |
+|---|---|---|---|
+| 232 | `{96, 2560}` | GDN 投影（96 = 2*48 value heads?） | 需按 kGdnValueHeads 推 |
+| 236 | `{16384, 2560}` | GDN 融合投影 | 待定 |
+| 238 | `{2560, 6144}` | GDN 输出（6144 = 24*256） | `kQsaOut`? 需核对 |
+| 253 | `{640, 2560}` | indexer query/key | `{kIndexerWidth, kHidden}` |
+| 259 | `{13312, 2560}` | QSA qkv+gate 融合 | `2*kQsaQkv + 2*kQsaKvHeads*kHeadDim` |
+| 260 | `{2560, 6144}` | QSA 输出投影 | `{kHidden, kQsaOut}` |
+| 270 | `{10240, 2560}` | hc input_mix 相关 | `{kConcat, kHidden}` |
+| 278/302/304 | `{2560, 2560}` | hidden_projection / 方形投影 | `{kHidden, kHidden}` |
+| 328 | `{2560}` | layer norm（hc norm） | `{kConcat}` 或 `{kHidden}`（需逐个核对） |
+| 361/362 | `{2560, 4608}` / `{2560}` | vision merger | 视觉塔维度，Qwen4 是 1152/2560，**另需一套** |
+
+注意 13312 与 6144 的语义要靠 Flash-Next 的 attention 实现反推（`q_gate_order` 提示 query 与 gate 分开存）。
