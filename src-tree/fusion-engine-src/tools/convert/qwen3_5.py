@@ -701,6 +701,28 @@ class _Builder:
 
     def block(self, prefix, source_prefix, store, config, mixer):
         h = config["hidden_size"]
+        if getattr(self, "qwen4", False):
+            # Qwen4 mainline: no input/post-attention LayerNorms. Each sub-block is preceded by a
+            # hyper-connection (4 streams, low-rank mixer, 4 injection gates).
+            concat, lowrank = 4 * h, h // 8
+            for sub, src in (("attention", "attn_hyper_connection."), ("moe", "mlp_hyper_connection.")):
+                base = prefix + sub + "/hyper_connection/"
+                self.add(base + "norm", store, source_prefix + src + "hc_norm.weight", (concat,))
+                self.add(base + "input_mix/down", store,
+                         source_prefix + src + "input_mix_weight_down.weight", (lowrank, concat))
+                self.add(base + "input_mix/up", store,
+                         source_prefix + src + "input_mix_weight_up.weight", (concat, lowrank))
+                self.add(base + "inject", store,
+                         source_prefix + src + "block_inject_weight.weight", (4, concat))
+            if mixer == "full_attention" or mixer == "indexed_attention":
+                self.attention(prefix, source_prefix, store, config)
+            else:
+                self.gdn(prefix, source_prefix, store, config)
+            if "num_experts" in config:
+                self.moe(prefix, source_prefix, store, config)
+            else:
+                self.dense(prefix, source_prefix, store, h, config["intermediate_size"])
+            return
         self.add(
             prefix + "input_norm", store, source_prefix + "input_layernorm.weight", (h,)
         )
@@ -969,6 +991,7 @@ def build_model(
     )
     builder.add("text/output_head", base, head_source, (r, h), inputs=head_inputs)
     _raw_cfg = base.config.get("text_config", base.config)
+    builder.qwen4 = "hc_count" in _raw_cfg
     if "hc_count" in _raw_cfg:   # Qwen4 mainline only: the normalized config drops this field
         # Qwen4 mainline ends with a hyper-connection mixer instead of a plain final norm:
         # 4 streams of h, a per-stream norm, and a low-rank (h/8) input mixer pair.

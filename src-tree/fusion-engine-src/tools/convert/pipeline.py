@@ -95,6 +95,12 @@ def convert(
         uses=prepared.uses,
         metadata=metadata,
         provenance=provenance,
+        # The writer requires a non-empty identity (schema.py:317). Default it from the model name so
+        # converters that do not set one explicitly still produce a loadable artifact.
+        identity={
+            "model_id": str(getattr(model, "name", "") or "artifact"),
+            "weights_id": str(getattr(model, "weights_id", "") or "converted"),
+        },
         max_file_bytes=max_file_bytes,
     ) as writer:
         for object_id, data in model.resources.items():
