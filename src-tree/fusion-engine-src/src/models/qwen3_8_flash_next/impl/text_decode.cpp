@@ -231,11 +231,31 @@ void flash_next_text_decode_core(const TextModelView& model, const Tensor& embed
                                  const Tensor* mtp_token_ids) {
     const std::int32_t batch       = embedding.ne[1];
     const std::int32_t state_slots = state.ple_convolution_states.ne[2];
+    if (std::getenv("NINFER_DEBUG_KV") != nullptr) {
+        const auto chk = [](const char* name, bool ok) {
+            if (!ok) { std::fprintf(stderr, "[dc-fail] %s\n", name); }
+        };
+        chk("batch", batch > 0 && batch <= 8);
+        chk("blocks", maximum_blocks > 0 && maximum_blocks <= 65'536);
+        chk("embedding", exact_tensor(embedding, DType::BF16, geometry::kHidden, batch));
+        chk("token_indices", exact_tensor(token_indices, DType::I32, batch));
+        chk("mrope", exact_tensor(mrope_positions, DType::I32, batch, 3) ||
+                        exact_tensor(mrope_positions, DType::I32, batch, 3, 1));
+        chk("table_rows", exact_tensor(table_rows, DType::I32, batch));
+        chk("source_slots", exact_tensor(source_slots, DType::I32, batch));
+        chk("dest_slots", exact_tensor(destination_slots, DType::I32, batch));
+        chk("ple", exact_tensor(gathered_ple_embedding, DType::BF16, geometry::kHidden, batch));
+        chk("final_hidden", exact_tensor(final_hidden, DType::BF16, geometry::kHidden, batch));
+        chk("logits", exact_tensor(logits, DType::BF16, 248'320, batch));
+        chk("output_head", exact_output_head(model.output_head));
+        chk("stream", stream != nullptr);
+    }
     if (batch <= 0 || batch > 8 || maximum_blocks <= 0 || maximum_blocks > 65'536 ||
         active_blocks < 0 || active_blocks > maximum_blocks ||
         !exact_tensor(embedding, DType::BF16, geometry::kHidden, batch) ||
         !exact_tensor(token_indices, DType::I32, batch) ||
-        !exact_tensor(mrope_positions, DType::I32, batch, 3) ||
+        !(exact_tensor(mrope_positions, DType::I32, batch, 3) ||
+          exact_tensor(mrope_positions, DType::I32, batch, 3, 1)) ||
         !exact_tensor(table_rows, DType::I32, batch) ||
         !exact_tensor(source_slots, DType::I32, batch) ||
         !exact_tensor(destination_slots, DType::I32, batch) ||

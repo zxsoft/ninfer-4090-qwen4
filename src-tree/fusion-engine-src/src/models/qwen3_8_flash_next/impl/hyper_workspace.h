@@ -1,6 +1,7 @@
 ﻿#pragma once
 
 #include "core/arena.h"
+#include "models/qwen3_8_flash_next/impl/geometry.h"
 #include "core/tensor.h"
 
 #include <cstdint>
@@ -20,11 +21,11 @@ struct FlashNextHyperWorkspace {
 template <class Arena>
 FlashNextHyperWorkspace allocate_flash_next_hyper_workspace(Arena& arena, std::int32_t tokens) {
     return {
-        .normalized = arena.alloc(DType::BF16, {10'240, tokens}, 256),
-        .low_rank   = arena.alloc(DType::BF16, {320, tokens}, 256),
+        .normalized = arena.alloc(DType::BF16, {geometry::kConcat, tokens}, 256),
+        .low_rank   = arena.alloc(DType::BF16, {geometry::kHcLowRank, tokens}, 256),
         .injection  = arena.alloc(DType::FP32, {4, tokens}, 16),
-        .up_gemm    = arena.alloc(DType::BF16, {10'240, tokens}, 256),
-        .down_split = arena.alloc(DType::FP32, {320, tokens * kHyperDownSplitK}, 256),
+        .up_gemm    = arena.alloc(DType::BF16, {geometry::kConcat, tokens}, 256),
+        .down_split = arena.alloc(DType::FP32, {geometry::kHcLowRank, tokens * kHyperDownSplitK}, 256),
     };
 }
 

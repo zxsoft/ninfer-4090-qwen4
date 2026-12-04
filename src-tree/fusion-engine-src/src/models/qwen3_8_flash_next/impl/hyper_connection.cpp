@@ -1,6 +1,7 @@
 ﻿#include "models/qwen3_8_flash_next/impl/hyper_connection.h"
 
 #include "core/layout.h"
+#include "models/qwen3_8_flash_next/impl/geometry.h"
 #include "models/qwen3_8_flash_next/impl/hyper_connection_kernels.h"
 
 #include <cstdint>
@@ -30,19 +31,19 @@ bool exact_norm(const Tensor& norm) {
 void validate_common(const Tensor& hidden, const Tensor& block_input,
                      const FlashNextHyperWorkspace& scratch) {
     const std::int32_t tokens = hidden.ne[1];
-    if (hidden.dtype != DType::BF16 || hidden.ne[0] != 10'240 || hidden.ne[2] != 1 ||
+    if (hidden.dtype != DType::BF16 || hidden.ne[0] != geometry::kConcat || hidden.ne[2] != 1 ||
         hidden.ne[3] != 1 || tokens < 1 || !hidden.is_contiguous() ||
         !aligned_to(hidden.data, 16) || block_input.dtype != DType::BF16 ||
-        block_input.ne[0] != 2'560 || block_input.ne[1] != tokens || block_input.ne[2] != 1 ||
+        block_input.ne[0] != geometry::kHidden || block_input.ne[1] != tokens || block_input.ne[2] != 1 ||
         block_input.ne[3] != 1 || !block_input.is_contiguous() ||
         !aligned_to(block_input.data, 16) || scratch.normalized.dtype != DType::BF16 ||
-        scratch.normalized.ne[0] != 10'240 || scratch.normalized.ne[1] != tokens ||
-        scratch.low_rank.dtype != DType::BF16 || scratch.low_rank.ne[0] != 320 ||
+        scratch.normalized.ne[0] != geometry::kConcat || scratch.normalized.ne[1] != tokens ||
+        scratch.low_rank.dtype != DType::BF16 || scratch.low_rank.ne[0] != geometry::kHcLowRank ||
         scratch.low_rank.ne[1] != tokens || scratch.injection.dtype != DType::FP32 ||
-        scratch.injection.ne[0] != 4 || scratch.injection.ne[1] != tokens ||
-        scratch.up_gemm.dtype != DType::BF16 || scratch.up_gemm.ne[0] != 10'240 ||
+        scratch.injection.ne[0] != geometry::kStreams || scratch.injection.ne[1] != tokens ||
+        scratch.up_gemm.dtype != DType::BF16 || scratch.up_gemm.ne[0] != geometry::kConcat ||
         scratch.up_gemm.ne[1] != tokens || scratch.down_split.dtype != DType::FP32 ||
-        scratch.down_split.ne[0] != 320 ||
+        scratch.down_split.ne[0] != geometry::kHcLowRank ||
         scratch.down_split.ne[1] != tokens * kHyperDownSplitK ||
         !scratch.normalized.is_contiguous() || !scratch.low_rank.is_contiguous() ||
         !scratch.injection.is_contiguous() || !scratch.up_gemm.is_contiguous() ||
@@ -81,7 +82,7 @@ void flash_next_hyper_prepare(const Tensor& hidden, const HyperConnectionWeights
 void flash_next_hyper_inject(const Tensor& block_output, const Tensor& injection, Tensor& hidden,
                              cudaStream_t stream) {
     const std::int32_t tokens = hidden.ne[1];
-    if (hidden.dtype != DType::BF16 || hidden.ne[0] != 10'240 || hidden.ne[2] != 1 ||
+    if (hidden.dtype != DType::BF16 || hidden.ne[0] != geometry::kConcat || hidden.ne[2] != 1 ||
         hidden.ne[3] != 1 || tokens < 1 || !hidden.is_contiguous() ||
         !aligned_to(hidden.data, 16) || block_output.dtype != DType::BF16 ||
         block_output.ne[0] != 2'560 || block_output.ne[1] != tokens ||

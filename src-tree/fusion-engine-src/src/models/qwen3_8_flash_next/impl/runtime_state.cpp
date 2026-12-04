@@ -251,12 +251,12 @@ void FlashNextRuntimeAllocation::materialize_views() {
                DType::I32, {static_cast<std::int32_t>(round_batch_tokens)});
 
     round_tensors_.gathered_ple_embedding =
-        Tensor(cur, DType::BF16, {2'560, static_cast<std::int32_t>(round_batch_tokens)});
-    cur += align_up_256(2'560ULL * round_batch_tokens * sizeof(std::uint16_t));
+        Tensor(cur, DType::BF16, {geometry::kHidden, static_cast<std::int32_t>(round_batch_tokens)});
+    cur += align_up_256(static_cast<std::size_t>(geometry::kHidden) * round_batch_tokens * sizeof(std::uint16_t));
 
     round_tensors_.final_hidden =
-        Tensor(cur, DType::BF16, {2'560, static_cast<std::int32_t>(round_batch_tokens)});
-    cur += align_up_256(2'560ULL * round_batch_tokens * sizeof(std::uint16_t));
+        Tensor(cur, DType::BF16, {geometry::kHidden, static_cast<std::int32_t>(round_batch_tokens)});
+    cur += align_up_256(static_cast<std::size_t>(geometry::kHidden) * round_batch_tokens * sizeof(std::uint16_t));
 
     round_tensors_.hyper_hidden =
         Tensor(cur, DType::BF16, {geometry::kConcat, static_cast<std::int32_t>(round_batch_tokens)});
@@ -269,8 +269,8 @@ void FlashNextRuntimeAllocation::materialize_views() {
     if (plan_.config.speculative_draft_tokens > 0) {
         const auto rows = plan_.config.proposal_head == ProposalHead::Optimized
                               ? plan_.config.draft_head_rows : 248'320U;
-        round_tensors_.mtp_embedding = Tensor(cur, DType::BF16, {2'560, 1});
-        cur += align_up_256(2'560ULL * sizeof(std::uint16_t));
+        round_tensors_.mtp_embedding = Tensor(cur, DType::BF16, {geometry::kHidden, 1});
+        cur += align_up_256(static_cast<std::size_t>(geometry::kHidden) * sizeof(std::uint16_t));
         round_tensors_.mtp_carried_hidden = Tensor(cur, DType::BF16, {geometry::kConcat, 1});
         cur += align_up_256(static_cast<std::size_t>(geometry::kConcat) * sizeof(std::uint16_t));
         round_tensors_.mtp_logits = Tensor(cur, DType::BF16, {static_cast<std::int32_t>(rows), 1});

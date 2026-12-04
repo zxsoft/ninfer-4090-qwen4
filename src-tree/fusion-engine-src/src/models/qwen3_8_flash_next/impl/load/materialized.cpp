@@ -527,11 +527,14 @@ GgufExpertBankView host_gguf_expert_bank_view(const artifact::MaterializedArtifa
 
 MoeWeights load_moe(const MoePlan& plan, const artifact::MaterializedArtifact& backing) {
     MoeWeights out{
-        .router             = bf16_weight(backing, plan.router, 512, 2'560),
-        .shared_down        = bf16_weight(backing, plan.shared_down, 2'560, 640),
-        .shared_gate        = bf16_weight(backing, plan.shared_gate, 640, 2'560),
-        .shared_up          = bf16_weight(backing, plan.shared_up, 640, 2'560),
-        .shared_gate_weight = bf16_weight(backing, plan.shared_gate_weight, 1, 2'560),
+        .router             = bf16_weight(backing, plan.router, geometry::kExperts, geometry::kHidden),
+        .shared_down        = bf16_weight(backing, plan.shared_down, geometry::kHidden,
+                                          geometry::kSharedInter),
+        .shared_gate        = bf16_weight(backing, plan.shared_gate, geometry::kSharedInter,
+                                          geometry::kHidden),
+        .shared_up          = bf16_weight(backing, plan.shared_up, geometry::kSharedInter,
+                                          geometry::kHidden),
+        .shared_gate_weight = bf16_weight(backing, plan.shared_gate_weight, 1, geometry::kHidden),
     };
     if (plan.experts_gguf) {
         // Block-5 IQ3_S: block rows over the file mapping (host tiering) or the device arena. The
@@ -741,11 +744,14 @@ MoeWeights load_mtp_moe_legacy(const MoePlan& plan, const artifact::Materialized
     const std::size_t gate_bytes = flash_next_nvfp4_expert_bank_payload_bytes(512, 1'280, 2'560);
     const std::size_t down_bytes = flash_next_nvfp4_expert_bank_payload_bytes(512, 2'560, 640);
     return {
-        .router             = bf16_weight(backing, plan.router, 512, 2'560),
-        .shared_down        = bf16_weight(backing, plan.shared_down, 2'560, 640),
-        .shared_gate        = bf16_weight(backing, plan.shared_gate, 640, 2'560),
-        .shared_up          = bf16_weight(backing, plan.shared_up, 640, 2'560),
-        .shared_gate_weight = bf16_weight(backing, plan.shared_gate_weight, 1, 2'560),
+        .router             = bf16_weight(backing, plan.router, geometry::kExperts, geometry::kHidden),
+        .shared_down        = bf16_weight(backing, plan.shared_down, geometry::kHidden,
+                                          geometry::kSharedInter),
+        .shared_gate        = bf16_weight(backing, plan.shared_gate, geometry::kSharedInter,
+                                          geometry::kHidden),
+        .shared_up          = bf16_weight(backing, plan.shared_up, geometry::kSharedInter,
+                                          geometry::kHidden),
+        .shared_gate_weight = bf16_weight(backing, plan.shared_gate_weight, 1, geometry::kHidden),
         .expert_gate_up =
             make_nvfp4_expert_bank_view(expert_gate_up_nvfp4, gate_bytes, 512, 1'280, 2'560),
         .expert_down =
@@ -842,18 +848,19 @@ LoadedModelData::LoadedModelData(BindingPlan plan, artifact::MaterializedArtifac
     const bool head_mapped      = plan.features.quantize_output_head_fp8;
 
     if (embedding_mapped) {
-        token_embedding_fp8 = DeviceBuffer(flash_next_fp8_head_payload_bytes(248'320, 2'560));
+        token_embedding_fp8 = DeviceBuffer(flash_next_fp8_head_payload_bytes(248'320, geometry::kHidden));
         quantize_bf16_rows_to_fp8_e4m3_row_f32s(
-            mapped_bf16_rows(backing, plan.token_embedding, 248'320, 2'560).data(),
-            token_embedding_fp8, text.token_embedding, 248'320, 2'560, cudaStream_t{});
+            mapped_bf16_rows(backing, plan.token_embedding, 248'320, geometry::kHidden).data(),
+            token_embedding_fp8, text.token_embedding, 248'320, geometry::kHidden, cudaStream_t{});
         CUDA_CHECK(cudaDeviceSynchronize());
     } else {
-        text.token_embedding = bf16_weight(backing, plan.token_embedding, 248'320, 2'560);
+        text.token_embedding =
+            bf16_weight(backing, plan.token_embedding, 248'320, geometry::kHidden);
         if (quantize_token_embedding_fp8) {
-            token_embedding_fp8 = DeviceBuffer(flash_next_fp8_head_payload_bytes(248'320, 2'560));
+            token_embedding_fp8 = DeviceBuffer(flash_next_fp8_head_payload_bytes(248'320, geometry::kHidden));
             Weight fp8_embedding{};
             quantize_bf16_head_to_fp8_e4m3_row_f32s(text.token_embedding, token_embedding_fp8,
-                                                    fp8_embedding, 248'320, 2'560, cudaStream_t{});
+                                                    fp8_embedding, 248'320, geometry::kHidden, cudaStream_t{});
             CUDA_CHECK(cudaDeviceSynchronize());
             text.token_embedding = fp8_embedding;
         }
@@ -882,13 +889,13 @@ LoadedModelData::LoadedModelData(BindingPlan plan, artifact::MaterializedArtifac
     std::span<const std::byte> mapped_head;
     Weight raw_bf16_head{};
     if (head_mapped) {
-        mapped_head     = mapped_bf16_rows(backing, plan.output_head, 248'320, 2'560);
+        mapped_head     = mapped_bf16_rows(backing, plan.output_head, 248'320, geometry::kHidden);
         output_head_fp8 = DeviceBuffer(flash_next_fp8_output_head_payload_bytes());
         quantize_bf16_rows_to_fp8_e4m3_row_f32s(mapped_head.data(), output_head_fp8,
                                                 text.output_head, 248'320, 2'560, cudaStream_t{});
         CUDA_CHECK(cudaDeviceSynchronize());
     } else {
-        raw_bf16_head    = bf16_weight(backing, plan.output_head, 248'320, 2'560);
+        raw_bf16_head    = bf16_weight(backing, plan.output_head, 248'320, geometry::kHidden);
         text.output_head = raw_bf16_head;
         if (quantize_output_head_fp8) {
             output_head_fp8 = DeviceBuffer(flash_next_fp8_output_head_payload_bytes());

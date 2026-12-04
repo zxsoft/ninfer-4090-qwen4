@@ -1,6 +1,7 @@
 ﻿#pragma once
 
 #include "core/arena.h"
+#include "models/qwen3_8_flash_next/impl/geometry.h"
 #include "core/tensor.h"
 #include "models/qwen3_8_flash_next/impl/gdn_workspace.h"
 #include "models/qwen3_8_flash_next/impl/hyper_workspace.h"
@@ -30,8 +31,8 @@ FlashNextTextDecodeWorkspace allocate_flash_next_text_decode_workspace(Arena& ar
                                                                        std::int32_t tokens) {
     FlashNextTextDecodeWorkspace ws{};
     ws.hyper_hidden               = arena.alloc(DType::BF16, {10'240, tokens}, 256);
-    ws.block_input                = arena.alloc(DType::BF16, {2'560, tokens}, 256);
-    ws.block_output               = arena.alloc(DType::BF16, {2'560, tokens}, 256);
+    ws.block_input                = arena.alloc(DType::BF16, {geometry::kHidden, tokens}, 256);
+    ws.block_output               = arena.alloc(DType::BF16, {geometry::kHidden, tokens}, 256);
     ws.ple_injection              = arena.alloc(DType::BF16, {10'240, tokens}, 256);
     ws.selected_blocks            = arena.alloc(DType::I32, {512, tokens}, 256);
     ws.selected_counts            = arena.alloc(DType::I32, {tokens}, 256);
@@ -58,11 +59,11 @@ template <class Arena>
 FlashNextPrefillChunkStaging allocate_flash_next_prefill_chunk_staging(Arena& arena,
                                                                        std::int32_t tokens) {
     FlashNextPrefillChunkStaging staging{};
-    staging.gathered_ple    = arena.alloc(DType::BF16, {2'560, tokens}, 256);
+    staging.gathered_ple    = arena.alloc(DType::BF16, {geometry::kHidden, tokens}, 256);
     staging.token_ids       = arena.alloc(DType::I32, {tokens}, 256);
     staging.token_indices   = arena.alloc(DType::I32, {tokens}, 256);
     staging.mrope_positions = arena.alloc(DType::I32, {tokens, 3}, 256);
-    staging.embedding       = arena.alloc(DType::BF16, {2'560, tokens}, 256);
+    staging.embedding       = arena.alloc(DType::BF16, {geometry::kHidden, tokens}, 256);
     staging.visual_indices  = arena.alloc(DType::I32, {tokens}, 256);
     return staging;
 }

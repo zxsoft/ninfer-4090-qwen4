@@ -1,4 +1,5 @@
 #include "models/qwen3_8_flash_next/impl/text_executor.h"
+#include "models/qwen3_8_flash_next/impl/geometry.h"
 
 #include "models/qwen3_8_flash_next/impl/mtp_forward.h"
 #include "models/qwen3_8_flash_next/impl/kv_stream_binding.h"
@@ -164,7 +165,7 @@ void FlashNextTextExecutor::instantiate_graphs() {
 
     std::memset(alloc_.host_ingress(), 0, sizeof(FlashNextDecodeIngress));
     std::memset(const_cast<void*>(ple_pipeline_.fixed_host_buffer()), 0,
-                std::max(max_concurrency, alloc_.plan().config.speculative_draft_tokens + 1U) * 2'560 * sizeof(std::uint16_t));
+                std::max(max_concurrency, alloc_.plan().config.speculative_draft_tokens + 1U) * geometry::kHidden * sizeof(std::uint16_t));
 
     // Zero out persistent storage and synchronize slot tables before dummy capture runs
     CUDA_CHECK(cudaMemsetAsync(alloc_.persistent_base(), 0, alloc_.persistent_bytes(), device_.stream));
@@ -370,23 +371,23 @@ void FlashNextTextExecutor::execute_round_body(std::uint32_t batch_size,
 
     // 2. Fixed-address H2D memcpy of PLE gathered rows
     Tensor gathered_ple(alloc_.round_tensors().gathered_ple_embedding.data, DType::BF16,
-                        {2'560, static_cast<std::int32_t>(batch_size)});
+                        {geometry::kHidden, static_cast<std::int32_t>(batch_size)});
     CUDA_CHECK(cudaMemcpyAsync(gathered_ple.data, ple_pipeline_.fixed_host_buffer(),
-                               batch_size * 2'560 * sizeof(std::uint16_t),
+                               batch_size * geometry::kHidden * sizeof(std::uint16_t),
                                cudaMemcpyHostToDevice, device_.stream));
 
     // 3. Token embedding
     Tensor token_ids =
         alloc_.round_tensors().token_ids.slice(0, 0, static_cast<std::int32_t>(batch_size));
     Tensor embedding =
-        alloc_.workspace().alloc(DType::BF16, {2'560, static_cast<std::int32_t>(batch_size)}, 256);
+        alloc_.workspace().alloc(DType::BF16, {geometry::kHidden, static_cast<std::int32_t>(batch_size)}, 256);
     ops::embedding(token_ids, model_.token_embedding, embedding, device_.stream);
     for (std::uint32_t i = 0; i < batch_size && i < pending_custom_embeddings_.size(); ++i) {
         const Tensor* custom = pending_custom_embeddings_[i];
         if (custom == nullptr) { continue; }
         CUDA_CHECK(cudaMemcpyAsync(static_cast<std::byte*>(embedding.data) +
-                                       static_cast<std::size_t>(i) * 2'560 * sizeof(std::uint16_t),
-                                   custom->data, 2'560 * sizeof(std::uint16_t),
+                                       static_cast<std::size_t>(i) * geometry::kHidden * sizeof(std::uint16_t),
+                                   custom->data, geometry::kHidden * sizeof(std::uint16_t),
                                    cudaMemcpyDeviceToDevice, device_.stream));
     }
 
@@ -439,7 +440,7 @@ PendingRound FlashNextTextExecutor::execute_round(std::span<const LaneStepReques
                 "FlashNextTextExecutor: cross-executor or invalid owner handle");
         }
         if (req.custom_embedding != nullptr &&
-            (req.custom_embedding->dtype != DType::BF16 || req.custom_embedding->ne[0] != 2'560 ||
+            (req.custom_embedding->dtype != DType::BF16 || req.custom_embedding->ne[0] != geometry::kHidden ||
              !req.custom_embedding->is_contiguous())) {
             throw std::invalid_argument(
                 "FlashNextTextExecutor: custom embedding must be a contiguous BF16 [2560] column");
@@ -471,7 +472,7 @@ PendingRound FlashNextTextExecutor::execute_round_eager(std::span<const LaneStep
                 "FlashNextTextExecutor: cross-executor or invalid owner handle");
         }
         if (req.custom_embedding != nullptr &&
-            (req.custom_embedding->dtype != DType::BF16 || req.custom_embedding->ne[0] != 2'560 ||
+            (req.custom_embedding->dtype != DType::BF16 || req.custom_embedding->ne[0] != geometry::kHidden ||
              !req.custom_embedding->is_contiguous())) {
             throw std::invalid_argument(
                 "FlashNextTextExecutor: custom embedding must be a contiguous BF16 [2560] column");
@@ -779,7 +780,7 @@ PendingRound FlashNextTextExecutor::execute_prefill_chunk(
 
         // 4. Output tensors
         Tensor logits(alloc_.round_tensors().logits.data, DType::BF16, {248'320, 1});
-        Tensor final_hidden(alloc_.round_tensors().final_hidden.data, DType::BF16, {2'560, 1});
+        Tensor final_hidden(alloc_.round_tensors().final_hidden.data, DType::BF16, {geometry::kHidden, 1});
 
         // 5. Execute T-wide prefill core
         // Diagnostic hook: NINFER_FLASH_NEXT_TRACE_STAGES=<dir> dumps every stage of every prefill
