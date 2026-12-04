@@ -1,3 +1,32 @@
+## 第 208–213 轮：崩溃点精确到「第 2 轮第一次 expert staging 同步」
+
+本轮抓到了崩溃前的最后日志（`--max-new 2`）：
+
+```
+[gdn-st]  call=30 conv=0 q=0 k=0 v=0 out=0
+[A-out]   layer=38 block_input bad=0 / attention bad=0
+[A-out]   layer=39 block_input bad=0 / attention bad=0
+[mix-entry] tokens=1                        ← 第 1 轮 final mixer 完成
+<crash>  expert_staging.cpp:2196  cudaErrorIllegalAddress
+```
+
+**结论（新信息）**：第 1 轮的 40 层 + mixer 全部干净；崩溃发生在
+**第 2 轮的最开始**，即第 2 轮第 0 层 MoE 的那次 `cudaStreamSynchronize`
+（`expert_staging.cpp` 里每层一次的宿主往返同步点）。
+
+### 下一任的入手点（非常具体）
+
+在第 2 轮第 0 层的 staging 调用里，打印：
+
+- `scratch.ids.data` / `ids.ne`（容量与真实 token 数）
+- `paths`、`host_ids.size()`
+- 以及**该同步点上一次** launch 的 kernel 名
+
+重点判断：第 2 轮的 `scratch.ids` 是否指向有效内存，
+以及该同步点之前是否有 kernel 写坏了这些区域。
+
+（本轮曾尝试把 `paths` 改为由 `ids` 张量自身维度推导，未解决问题。）
+
 ## 第 207 轮：波宽是设计内的旋钮，不是缺陷
 
 `moe.cpp:moe_wave_tokens()` 显示 `tokens=8` 是**刻意的运行时旋钮**
