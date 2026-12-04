@@ -503,3 +503,43 @@ missing source tensor 'model.language_model.layers.0.linear_attn.in_proj_qkv.wei
 磁盘 210 GB 空闲，够（127 + 33 产物 ≈ 160 GB）。
 
 下轮：后台下载权重 → 转换 → 加载。
+
+## 2026-12-05（目标轮 14）：权重到位、资源回收完成，转换器暴露出"参数图"差异
+
+### 已完成
+
+| 项 | 状态 |
+|---|---|
+| Qwen4 bf16 权重 | ✅ 33 片 / 104 GB（ModelScope 120 MB/s，比 hf-mirror 的 2.3 MB/s 快 50 倍） |
+| tokenizer.json | ✅ 从容器 payload 回收（13.3 MB，解析通过） |
+| chat_template.jinja | ✅ 从容器回收（10,298 B，HF 仓库里没有） |
+| generation_config / tokenizer_config | ✅ 从容器回收 |
+| model.safetensors.index.json | ✅ 必须放进模型目录，否则报 "missing source tensor" |
+
+### 新的、也是真正的差异点
+
+放好 index 后，GDN 那批张量全部解析成功（说明源名映射确实天然一致），
+错误推进到：
+
+```
+text/final_norm: missing source tensor 'model.language_model.norm.weight'
+```
+
+而 Qwen4 的真实张量是 `model.language_model.hyper_connection_mixer.hc_norm.weight`。
+
+**结论：转换器的参数图是 Qwen3.5 的（dense 风格 `final_norm`），Qwen4 是 hyper-connection
+混合器。** 这正是执行层（Flash-Next 的 `final_mixer`）与转换层（`final_norm`）的不一致，
+两边都要改：
+
+| 层 | 现状 | 要做的 |
+|---|---|---|
+| 执行层 | Flash-Next 有 `final_mixer`（norm+input_mix/down/up） | 已经能用，无需改 |
+| 转换层 | `qwen3_5.py` 声明 `final_norm` | 需要 Qwen4 变体：把 final 参数改成 mixer 三件套，源指向 `hyper_connection_mixer.*` |
+
+### 下轮
+
+在 `qwen3_5.py` 里给 Qwen4 加一个分支（按 `architectures` 判断），把 text 尾部的
+`final_norm` 换成 `hyper_connection/{norm,input_mix/down,input_mix/up}`，
+源分别指向 `model.language_model.hyper_connection_mixer.{hc_norm,input_mix_weight_down,input_mix_weight_up}.weight`。
+
+工作量比原估小得多：只是尾部三个参数 + 可能几处注意力命名，不是重写 1000 行。
