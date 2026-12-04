@@ -655,6 +655,21 @@ void flash_next_text_prefill_chunk(const TextModelView& model, const Tensor& emb
             if (sink && sink->on_state) {
                 qsa_emit = [&](std::string_view name, const Tensor& t) { emit_state(prefix + std::string(name), t); };
             }
+            if (std::getenv("NINFER_DEBUG_SAMPLE") != nullptr && layer == 3) {
+                const std::size_t n = static_cast<std::size_t>(round_ws.selected_counts.ne[0]) *
+                                      round_ws.selected_counts.ne[1];
+                std::vector<std::int32_t> host(n);
+                CUDA_CHECK(cudaMemcpyAsync(host.data(), round_ws.selected_counts.data, n * sizeof(std::int32_t),
+                                           cudaMemcpyDeviceToHost, stream));
+                CUDA_CHECK(cudaStreamSynchronize(stream));
+                std::int32_t sum = 0, mn = 1 << 30, mx = -1;
+                for (std::size_t i = 0; i < n; ++i) {
+                    sum += host[i];
+                    mn = std::min(mn, host[i]);
+                    mx = std::max(mx, host[i]);
+                }
+                std::fprintf(stderr, "[qsa-sel] n=%zu sum=%d min=%d max=%d\n", n, sum, mn, mx);
+            }
             flash_next_qsa_attention_prefill_chunk(
                 round_ws.block_input, model.full_attention[qsa_idx], token_indices,
                 mrope_positions, table_row, round_ws.selected_blocks,
