@@ -1,3 +1,20 @@
+## 第 231–232 轮：又排除 4 项（累计 24 项）
+
+| 试验 | 结果 |
+|---|---|
+| `--devices 0`（显式单设备 plan） | 仍崩 |
+| `NINFER_FLASH_NEXT_KV_STREAM=0`（关闭 KV 页流式） | 仍崩 |
+| `NINFER_HOST_PAGEABLE=0`（非可分页内存） | 仍崩 |
+| `NINFER_FLASH_NEXT_PIN_PREFETCH=1` | 仍崩 |
+
+**结论：所有运行期开关均无效**，故障在引擎内部代码逻辑里。
+
+### 最终建议（给新会话）
+
+唯一尚未验证的方向：第 2 轮第 0 层 `ops::linear(input, qkvz, projected)` 之前
+是否有 kernel 写坏了工作区；建议在第 2 轮入口插入
+`cudaStreamSynchronize + cudaGetLastError` 逐点二分。
+
 ## 第 229–230 轮：约束（llama.cpp 可恢复性）已验证
 
 ```
