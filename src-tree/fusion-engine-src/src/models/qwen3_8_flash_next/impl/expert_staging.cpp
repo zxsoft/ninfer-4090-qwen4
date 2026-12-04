@@ -314,8 +314,14 @@ struct StagingControlBuffers {
 
     [[nodiscard]] float* divisor_plane(std::int32_t slot_count) {
         const auto needed = 2 * static_cast<std::size_t>(slot_count);
-        if (divisors == nullptr || divisors->size() < needed) {
-            divisors = std::make_unique<PinnedArray<float>>(needed);
+        // Allocate once with a generous ceiling instead of growing on demand: this plane is handed
+        // to CUDA as a zero-copy pointer, so replacing it while a kernel still holds the old one is
+        // a use-after-free (device-side memcheck does not see it, and it surfaces as an
+        // IllegalAddress in whichever launch happens to touch the stale mapping next).
+        const auto capacity =
+            std::max<std::size_t>(needed, 2ULL * 4096ULL * static_cast<std::size_t>(kStagedExpertSlots));
+        if (divisors == nullptr) {
+            divisors = std::make_unique<PinnedArray<float>>(capacity);
         }
         return divisors->data();
     }
