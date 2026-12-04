@@ -2500,6 +2500,10 @@ MoeWeights stage_flash_next_moe_experts(const MoeWeights& weights,
             if (drop[i]) { continue; } // never enters pending_copy: this is where the bytes are saved
             const std::int32_t expert = host_ids[static_cast<std::size_t>(i)];
             if (expert < 0 || expert >= gate_up.experts) {
+                if (std::getenv("NINFER_DEBUG_KV") != nullptr) {
+                    std::fprintf(stderr, "[stage] expert=%d bank_experts=%llu i=%zu\n", expert,
+                                 static_cast<unsigned long long>(gate_up.experts), i);
+                }
                 throw std::out_of_range("Flash-Next router produced an expert id outside the bank");
             }
             // The resident key. With one pool the same expert id in two layers is two different
