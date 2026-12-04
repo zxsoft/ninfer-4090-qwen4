@@ -1,4 +1,7 @@
 #include "models/qwen3_8_flash_next/impl/program_impl.h"
+#include <cstring>
+#include <cmath>
+#include <vector>
 #include "models/qwen3_8_flash_next/impl/runtime_plan.h"
 #include <ninfer/models/qwen3_8_flash_next/package.h>
 #include "runtime/engine/context_cache/context_cost.h"
@@ -134,6 +137,27 @@ void ProgramImpl::sample_tokens(const Tensor& logits,
     Tensor pos_tensor(device_sampling_positions_.p, DType::I32, {static_cast<std::int32_t>(B)});
 
     constexpr std::int32_t kSemanticTokenDomain = 248'077;
+    if (std::getenv("NINFER_DEBUG_SAMPLE") != nullptr) {
+        static std::vector<std::uint16_t> probe;
+        probe.resize(static_cast<std::size_t>(logits.ne[0]));
+        CUDA_CHECK(cudaMemcpyAsync(probe.data(), logits.data, probe.size() * sizeof(std::uint16_t),
+                                   cudaMemcpyDeviceToHost, device_.stream));
+        CUDA_CHECK(cudaStreamSynchronize(device_.stream));
+        float lo = 0.0F, hi = 0.0F;
+        std::size_t bad = 0, finite = 0;
+        for (std::size_t i = 0; i < probe.size(); ++i) {
+            const std::uint32_t bits = static_cast<std::uint32_t>(probe[i]) << 16U;
+            float value = 0.0F;
+            std::memcpy(&value, &bits, sizeof(value));
+            if (std::isnan(value) || std::isinf(value)) { ++bad; continue; }
+            if (finite == 0) { lo = hi = value; }
+            lo = std::min(lo, value);
+            hi = std::max(hi, value);
+            ++finite;
+        }
+        std::fprintf(stderr, "[sample] rows=%d B=%d lo=%.4f hi=%.4f bad=%zu finite=%zu\n",
+                     logits.ne[0], logits.ne[1], lo, hi, bad, finite);
+    }
     ops::sample(logits, out_tensor, kSemanticTokenDomain,
                 static_cast<const ops::SamplingConfig*>(device_sampling_configs_.p), pos_tensor,
                 ops::kSamplePurposeDecode, sampling_workspace_, device_.stream);

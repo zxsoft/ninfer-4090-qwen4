@@ -418,6 +418,29 @@ void FlashNextTextExecutor::execute_round_body(std::uint32_t batch_size,
                                 final_hidden, logits, device_.stream, sink, &hyper_hidden,
                                 aliased_recurrent_scan, has_visual ? &token_ids : nullptr);
 
+    if (std::getenv("NINFER_DEBUG_SAMPLE") != nullptr) {
+        // Read back the first logits row to see whether the head produced a usable distribution.
+        static std::vector<std::uint16_t> probe;
+        probe.resize(static_cast<std::size_t>(logits.ne[0]));
+        CUDA_CHECK(cudaMemcpyAsync(probe.data(), logits.data, probe.size() * sizeof(std::uint16_t),
+                                   cudaMemcpyDeviceToHost, device_.stream));
+        CUDA_CHECK(cudaStreamSynchronize(device_.stream));
+        float lo = 0.0F, hi = 0.0F;
+        std::size_t nan_count = 0, finite = 0;
+        for (std::size_t i = 0; i < probe.size(); ++i) {
+            const std::uint32_t bits = static_cast<std::uint32_t>(probe[i]) << 16U;
+            float value = 0.0F;
+            std::memcpy(&value, &bits, sizeof(value));
+            if (std::isnan(value) || std::isinf(value)) { ++nan_count; continue; }
+            if (finite == 0) { lo = hi = value; }
+            lo = std::min(lo, value);
+            hi = std::max(hi, value);
+            ++finite;
+        }
+        std::fprintf(stderr, "[sample] rows=%d lo=%.4f hi=%.4f nan=%zu finite=%zu\n", logits.ne[0],
+                     lo, hi, nan_count, finite);
+    }
+
     // 5. Sampler
     Tensor sampled_tokens =
         alloc_.round_tensors().sampled_tokens.slice(0, 0, static_cast<std::int32_t>(batch_size));
