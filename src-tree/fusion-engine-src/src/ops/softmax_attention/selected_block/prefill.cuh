@@ -1,6 +1,6 @@
 // Shared-memory lifetimes: Q is live for the entire CTA; K then V share one tile.
 constexpr int kHeadDim = 256;
-constexpr int kQueryHeads = 24;
+constexpr int kQueryHeads = 16;
 constexpr int kKvHeads = 2;
 constexpr int kPageTokens = 64;
 constexpr int kSelectedBlocks = 512;
@@ -35,7 +35,7 @@ constexpr int kMmaBN        = 64;
 constexpr int kMmaWarps     = 4;
 constexpr int kMmaThreads   = 32 * kMmaWarps;
 constexpr int kMmaNTiles    = kMmaBN / 8;
-constexpr int kHeadsPerKv   = 12;
+constexpr int kHeadsPerKv   = 8;
 
 template <typename StorageT>
 __global__ __launch_bounds__(kMmaThreads)
