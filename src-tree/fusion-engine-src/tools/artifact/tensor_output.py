@@ -143,39 +143,17 @@ class TensorOutput:
                 raise ValueError(f"{obj.id}: NVFP4 bank output needs a weight divisor")
             self.write_bytes(row_begin * (k // 2),
                              codes.contiguous().view(torch.uint8).reshape(rows, k // 2).numpy().tobytes())
-            scales_fp16 = scales.contiguous().to(torch.float8_e4m3fn).view(torch.uint8)
-            self.write_bytes(g.scale_plane_offset + row_begin * (k // 16),
-                             scales_fp16.reshape(rows, k // 16).numpy().tobytes())
-            # every expert shares the same divisor word; write the whole array once
-            if row_begin == 0:
-                count = obj.shape[0]
-                self.write_bytes(g.weight_divisor_offset, weight_divisor * count)
-            del expert_rows
-        elif isinstance(self.format, Nvfp4Format):
-            if row_begin % 128 or rows % 128 or weight_divisor is None:
-                raise ValueError(
-                    f"{obj.id}: NVFP4 output needs whole 128-row tiles and weight divisor"
-                )
-            g = block_scale_geometry(self.format, obj.shape, len(self._divisors))
-            local = block_scale_geometry(self.format, (rows, k))
-            block = memoryview(encode_nvfp4(codes, scales, weight_divisor, (rows, k)))
-            self.write_bytes(row_begin * (k // 2), block[: local.code_plane_bytes])
+            # TODO(qwen4): the bank's scale plane is stored swizzled (m128x4) exactly like the
+            # rank-two layout, and the rank-two writer gets that from encode_nvfp4. Writing natural
+            # order here makes the engine read scales from the wrong slot, which shows up as MoE
+            # outputs roughly 1e7 times too large. The swizzle cannot be applied per row chunk
+            # because the writer tracks byte coverage per range; it has to be done for the whole
+            # plane at once.
+            scale_block = scales.contiguous().to(torch.float8_e4m3fn).view(torch.uint8)
             self.write_bytes(
                 g.scale_plane_offset + row_begin * (k // 16),
-                block[local.scale_plane_offset : local.weight_divisor_offset],
+                scale_block.reshape(rows, k // 16).numpy().tobytes(),
             )
-            # A row block belongs to exactly one source, so it names exactly one divisor.
-            rows_per_divisor = g.n // len(self._divisors)
-            index, offset_in_source = divmod(row_begin, rows_per_divisor)
-            if offset_in_source + rows > rows_per_divisor:
-                raise ValueError(
-                    f"{obj.id}: a row block may not span two separately quantised sources"
-                )
-            if self._divisors[index] is None:
-                self.write_bytes(g.weight_divisor_offset + index * 4, weight_divisor)
-                self._divisors[index] = bytes(weight_divisor)
-            elif self._divisors[index] != weight_divisor:
-                raise ValueError(f"{obj.id}: weight divisor changed between row blocks")
         elif isinstance(self.format, PackedU4Format):
             # PLE shard: a code plane (two 4-bit codes per byte) followed by a 256-aligned plane of
             # binary16 scales, one per 16-column group. Mirrors QuantLayout::PackedU4G16.
