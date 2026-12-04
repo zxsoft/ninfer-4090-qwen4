@@ -24,7 +24,7 @@ bool exact_bf16_weight(const Weight& weight, std::int32_t rows, std::int32_t col
 }
 
 bool exact_norm(const Tensor& norm) {
-    return norm.dtype == DType::BF16 && norm.ne[0] == 10'240 && norm.ne[1] == 1 &&
+    return norm.dtype == DType::BF16 && norm.ne[0] == geometry::kConcat && norm.ne[1] == 1 &&
            norm.ne[2] == 1 && norm.ne[3] == 1 && norm.is_contiguous() && aligned_to(norm.data, 16);
 }
 
@@ -51,6 +51,16 @@ void validate_common(const Tensor& hidden, const Tensor& block_input,
         !aligned_to(scratch.normalized.data, 16) ||
         !aligned_to(scratch.low_rank.data, 16) || !aligned_to(scratch.injection.data, 16) ||
         !aligned_to(scratch.up_gemm.data, 16) || !aligned_to(scratch.down_split.data, 16)) {
+        if (std::getenv("NINFER_DEBUG_KV") != nullptr) {
+            std::fprintf(stderr,
+                         "[hyper] hidden=(%d,%d) block=(%d,%d) norm=(%d,%d) low=(%d,%d) inj=(%d,%d) up=(%d,%d) down=(%d,%d,%d)\n",
+                         hidden.ne[0], hidden.ne[1], block_input.ne[0], block_input.ne[1],
+                         scratch.normalized.ne[0], scratch.normalized.ne[1],
+                         scratch.low_rank.ne[0], scratch.low_rank.ne[1], scratch.injection.ne[0],
+                         scratch.injection.ne[1], scratch.up_gemm.ne[0], scratch.up_gemm.ne[1],
+                         scratch.down_split.ne[0], scratch.down_split.ne[1],
+                         scratch.down_split.ne[2]);
+        }
         throw std::invalid_argument("Flash-Next hyper connection received invalid exact tensors");
     }
 }
@@ -71,9 +81,10 @@ void flash_next_hyper_prepare(const Tensor& hidden, const HyperConnectionWeights
                               FlashNextHyperWorkspace& scratch, Tensor& block_input,
                               cudaStream_t stream) {
     validate_common(hidden, block_input, scratch);
-    if (!exact_norm(weights.norm) || !exact_bf16_weight(weights.input_mix_down, 320, 10'240) ||
-        !exact_bf16_weight(weights.input_mix_up, 10'240, 320) ||
-        !exact_bf16_weight(weights.block_inject, 4, 10'240) || stream == nullptr) {
+    if (!exact_norm(weights.norm) || !exact_bf16_weight(weights.input_mix_down, geometry::kHcLowRank, geometry::kConcat) ||
+        !exact_bf16_weight(weights.input_mix_up, static_cast<std::size_t>(geometry::kConcat),
+                           geometry::kHcLowRank) ||
+        !exact_bf16_weight(weights.block_inject, geometry::kStreams, geometry::kConcat) || stream == nullptr) {
         throw std::invalid_argument("Flash-Next hyper connection received invalid weights");
     }
     flash_next_hyper_prepare_launch(hidden, weights, scratch, block_input, stream);
@@ -98,8 +109,8 @@ void flash_next_hyper_mix(const Tensor& hidden, const HyperMixerWeights& weights
                           FlashNextHyperWorkspace& scratch, Tensor& block_input,
                           cudaStream_t stream) {
     validate_common(hidden, block_input, scratch);
-    if (!exact_norm(weights.norm) || !exact_bf16_weight(weights.input_mix_down, 320, 10'240) ||
-        !exact_bf16_weight(weights.input_mix_up, 10'240, 320) || stream == nullptr) {
+    if (!exact_norm(weights.norm) || !exact_bf16_weight(weights.input_mix_down, 320, geometry::kConcat) ||
+        !exact_bf16_weight(weights.input_mix_up, static_cast<std::size_t>(geometry::kConcat), 320) || stream == nullptr) {
         throw std::invalid_argument("Flash-Next hyper mixer received invalid weights");
     }
     flash_next_hyper_mix_launch(hidden, weights, scratch, block_input, stream);

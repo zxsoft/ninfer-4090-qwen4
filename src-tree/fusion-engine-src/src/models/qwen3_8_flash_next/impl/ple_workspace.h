@@ -1,6 +1,7 @@
 ﻿#pragma once
 
 #include "core/arena.h"
+#include "models/qwen3_8_flash_next/impl/geometry.h"
 #include "core/tensor.h"
 
 #include <cstdint>
@@ -17,10 +18,10 @@ struct FlashNextPleWorkspace {
 template <class Arena>
 FlashNextPleWorkspace allocate_flash_next_ple_workspace(Arena& arena, std::int32_t tokens) {
     return {
-        .projected_key    = arena.alloc(DType::BF16, {10'240, tokens}, 256),
+        .projected_key    = arena.alloc(DType::BF16, {geometry::kConcat, tokens}, 256),
         .projected_value  = arena.alloc(DType::BF16, {2'560, tokens}, 256),
-        .gated            = arena.alloc(DType::BF16, {10'240, tokens}, 256),
-        .normalized_gated = arena.alloc(DType::BF16, {10'240, tokens}, 256),
+        .gated            = arena.alloc(DType::BF16, {geometry::kConcat, tokens}, 256),
+        .normalized_gated = arena.alloc(DType::BF16, {geometry::kConcat, tokens}, 256),
     };
 }
 

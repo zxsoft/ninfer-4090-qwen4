@@ -181,7 +181,7 @@ void flash_next_gdn_prefill_chunk(const Tensor& input, const GdnWeights& weights
     const std::int32_t state_slots = convolution_states.ne[2];
     if (!exact_tensor(input, DType::BF16, 2'560, tokens) || tokens < 1 ||
         !exact_tensor(output, DType::BF16, 2'560, tokens) ||
-        convolution_states.dtype != DType::BF16 || convolution_states.ne[0] != 10'240 ||
+        convolution_states.dtype != DType::BF16 || convolution_states.ne[0] != geometry::kConcat ||
         convolution_states.ne[1] != 3 || convolution_states.ne[2] <= 0 ||
         convolution_states.ne[3] != 1 || !convolution_states.is_contiguous() ||
         !aligned_to(convolution_states.data, 16) ||
@@ -189,7 +189,7 @@ void flash_next_gdn_prefill_chunk(const Tensor& input, const GdnWeights& weights
         ssm_states.ne[0] != 128 || ssm_states.ne[1] != 128 || ssm_states.ne[2] != 48 ||
         ssm_states.ne[3] != convolution_states.ne[2] || !ssm_states.is_contiguous() ||
         !aligned_to(ssm_states.data, 16) || !exact_tensor(weights.a_log, DType::BF16, 48) ||
-        !exact_tensor(weights.convolution, DType::BF16, 10'240, 4) ||
+        !exact_tensor(weights.convolution, DType::BF16, static_cast<std::size_t>(geometry::kConcat), 4) ||
         !exact_tensor(weights.dt_bias, DType::BF16, 48) ||
         !exact_bf16_weight(weights.a_b_projection, 96, 2'560) ||
         !exact_tensor(weights.norm, DType::BF16, 128) ||
@@ -212,8 +212,8 @@ void flash_next_gdn_prefill_chunk(const Tensor& input, const GdnWeights& weights
 
     // 2. Causal conv on rows [0, 10240)
     ops::extract_bf16_columns(scratch.projected, 0, scratch.conv_in, stream);
-    Tensor conv_state_in  = convolution_states.slice(2, source_slot, 1).view({10'240, 3});
-    Tensor conv_state_out = convolution_states.slice(2, destination_slot, 1).view({10'240, 3});
+    Tensor conv_state_in  = convolution_states.slice(2, source_slot, 1).view({geometry::kConcat, 3});
+    Tensor conv_state_out = convolution_states.slice(2, destination_slot, 1).view({geometry::kConcat, 3});
     ops::causal_conv1d_silu(scratch.conv_in, weights.convolution, conv_state_in, conv_state_out,
                             scratch.conv_output, stream);
 
@@ -223,7 +223,7 @@ void flash_next_gdn_prefill_chunk(const Tensor& input, const GdnWeights& weights
     ops::extract_bf16_columns(scratch.conv_output, 4'096, scratch.value, stream);
 
     // Extract z from rows [10240, 16384) of scratch.projected
-    ops::extract_bf16_columns(scratch.projected, 10'240, scratch.z, stream);
+    ops::extract_bf16_columns(scratch.projected, static_cast<std::size_t>(geometry::kConcat), scratch.z, stream);
     stage_ledger_record(stream, FlashNextStageId::GDN_ConvExtracts);
 
     // 3. Controls -> g [48, T], beta [48, T]

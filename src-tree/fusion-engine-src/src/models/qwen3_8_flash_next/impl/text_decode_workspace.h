@@ -30,10 +30,10 @@ template <class Arena>
 FlashNextTextDecodeWorkspace allocate_flash_next_text_decode_workspace(Arena& arena,
                                                                        std::int32_t tokens) {
     FlashNextTextDecodeWorkspace ws{};
-    ws.hyper_hidden               = arena.alloc(DType::BF16, {10'240, tokens}, 256);
+    ws.hyper_hidden               = arena.alloc(DType::BF16, {geometry::kConcat, tokens}, 256);
     ws.block_input                = arena.alloc(DType::BF16, {geometry::kHidden, tokens}, 256);
     ws.block_output               = arena.alloc(DType::BF16, {geometry::kHidden, tokens}, 256);
-    ws.ple_injection              = arena.alloc(DType::BF16, {10'240, tokens}, 256);
+    ws.ple_injection              = arena.alloc(DType::BF16, {geometry::kConcat, tokens}, 256);
     ws.selected_blocks            = arena.alloc(DType::I32, {512, tokens}, 256);
     ws.selected_counts            = arena.alloc(DType::I32, {tokens}, 256);
     ws.hyper_scratch              = allocate_flash_next_hyper_workspace(arena, tokens);

@@ -1,6 +1,7 @@
 ﻿#include "models/qwen3_8_flash_next/impl/ple_decode.h"
 
 #include "ninfer/ops/linear.h"
+#include "models/qwen3_8_flash_next/impl/geometry.h"
 
 #include "core/layout.h"
 #include "models/qwen3_8_flash_next/impl/ple_decode_kernels.h"
@@ -51,18 +52,18 @@ void flash_next_ple_decode(const Tensor& hidden, const Tensor& gathered_embeddin
                            bool aliased_recurrent_scan) {
     const std::int32_t batch       = hidden.ne[1];
     const std::int32_t state_slots = convolution_states.ne[2];
-    if (!exact_tensor(hidden, DType::BF16, 10'240, batch) || batch < 1 || batch > 8 ||
+    if (!exact_tensor(hidden, DType::BF16, static_cast<std::size_t>(geometry::kConcat), batch) || batch < 1 || batch > 8 ||
         !exact_tensor(gathered_embedding, DType::BF16, 2'560, batch) ||
-        !exact_tensor(output, DType::BF16, 10'240, batch) ||
-        !exact_bf16_weight(weights.key_projection, 10'240, 2'560) ||
+        !exact_tensor(output, DType::BF16, static_cast<std::size_t>(geometry::kConcat), batch) ||
+        !exact_bf16_weight(weights.key_projection, static_cast<std::size_t>(geometry::kConcat), 2'560) ||
         !exact_bf16_weight(weights.value_projection, 2'560, 2'560) ||
-        !exact_tensor(weights.query_norm, DType::BF16, 10'240) ||
-        !exact_tensor(weights.key_norm, DType::BF16, 10'240) ||
-        !exact_tensor(weights.conv_norm, DType::BF16, 10'240) ||
-        !exact_tensor(weights.convolution, DType::BF16, 10'240, 4) ||
+        !exact_tensor(weights.query_norm, DType::BF16, geometry::kConcat) ||
+        !exact_tensor(weights.key_norm, DType::BF16, geometry::kConcat) ||
+        !exact_tensor(weights.conv_norm, DType::BF16, geometry::kConcat) ||
+        !exact_tensor(weights.convolution, DType::BF16, static_cast<std::size_t>(geometry::kConcat), 4) ||
         !exact_tensor(source_slots, DType::I32, batch) ||
         !exact_tensor(destination_slots, DType::I32, batch) ||
-        !exact_tensor(convolution_states, DType::BF16, 10'240, 9, state_slots) ||
+        !exact_tensor(convolution_states, DType::BF16, static_cast<std::size_t>(geometry::kConcat), 9, state_slots) ||
         state_slots <= 0 || stream == nullptr) {
         throw std::invalid_argument("Flash-Next PLE received an invalid exact target view");
     }
@@ -88,16 +89,16 @@ void flash_next_ple_prefill_chunk(const Tensor& hidden, const Tensor& gathered_e
                                   WorkspaceArena& workspace, Tensor& output, cudaStream_t stream) {
     const std::int32_t tokens      = hidden.ne[1];
     const std::int32_t state_slots = convolution_states.ne[2];
-    if (!exact_tensor(hidden, DType::BF16, 10'240, tokens) || tokens < 1 ||
+    if (!exact_tensor(hidden, DType::BF16, static_cast<std::size_t>(geometry::kConcat), tokens) || tokens < 1 ||
         !exact_tensor(gathered_embedding, DType::BF16, 2'560, tokens) ||
-        !exact_tensor(output, DType::BF16, 10'240, tokens) ||
-        !exact_bf16_weight(weights.key_projection, 10'240, 2'560) ||
+        !exact_tensor(output, DType::BF16, static_cast<std::size_t>(geometry::kConcat), tokens) ||
+        !exact_bf16_weight(weights.key_projection, static_cast<std::size_t>(geometry::kConcat), 2'560) ||
         !exact_bf16_weight(weights.value_projection, 2'560, 2'560) ||
-        !exact_tensor(weights.query_norm, DType::BF16, 10'240) ||
-        !exact_tensor(weights.key_norm, DType::BF16, 10'240) ||
-        !exact_tensor(weights.conv_norm, DType::BF16, 10'240) ||
-        !exact_tensor(weights.convolution, DType::BF16, 10'240, 4) ||
-        !exact_tensor(convolution_states, DType::BF16, 10'240, 9, state_slots) ||
+        !exact_tensor(weights.query_norm, DType::BF16, geometry::kConcat) ||
+        !exact_tensor(weights.key_norm, DType::BF16, geometry::kConcat) ||
+        !exact_tensor(weights.conv_norm, DType::BF16, geometry::kConcat) ||
+        !exact_tensor(weights.convolution, DType::BF16, static_cast<std::size_t>(geometry::kConcat), 4) ||
+        !exact_tensor(convolution_states, DType::BF16, static_cast<std::size_t>(geometry::kConcat), 9, state_slots) ||
         source_slot < 0 || source_slot >= state_slots || destination_slot < 0 ||
         destination_slot >= state_slots || stream == nullptr) {
         throw std::invalid_argument("Flash-Next PLE prefill chunk received an invalid view");

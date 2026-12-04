@@ -221,19 +221,24 @@ std::span<const std::byte> mapped_bf16_rows(const artifact::MaterializedArtifact
 HyperConnectionWeights load_hyper(const HyperConnectionPlan& plan,
                                   const artifact::MaterializedArtifact& backing) {
     return {
-        .block_inject   = bf16_weight(backing, plan.block_inject, 4, 10'240),
-        .norm           = bf16_tensor(backing, plan.norm, {10'240}),
-        .input_mix_down = bf16_weight(backing, plan.input_mix_down, 320, 10'240),
-        .input_mix_up   = bf16_weight(backing, plan.input_mix_up, 10'240, 320),
+        .block_inject = bf16_weight(backing, plan.block_inject, geometry::kStreams,
+                                    geometry::kConcat),
+        .norm         = bf16_tensor(backing, plan.norm, {geometry::kConcat}),
+        .input_mix_down =
+            bf16_weight(backing, plan.input_mix_down, geometry::kHcLowRank, geometry::kConcat),
+        .input_mix_up =
+            bf16_weight(backing, plan.input_mix_up, geometry::kConcat, geometry::kHcLowRank),
     };
 }
 
 HyperMixerWeights load_mixer(const HyperMixerPlan& plan,
                              const artifact::MaterializedArtifact& backing) {
     return {
-        .norm           = bf16_tensor(backing, plan.norm, {10'240}),
-        .input_mix_down = bf16_weight(backing, plan.input_mix_down, 320, 10'240),
-        .input_mix_up   = bf16_weight(backing, plan.input_mix_up, 10'240, 320),
+        .norm = bf16_tensor(backing, plan.norm, {geometry::kConcat}),
+        .input_mix_down =
+            bf16_weight(backing, plan.input_mix_down, geometry::kHcLowRank, geometry::kConcat),
+        .input_mix_up =
+            bf16_weight(backing, plan.input_mix_up, geometry::kConcat, geometry::kHcLowRank),
     };
 }
 

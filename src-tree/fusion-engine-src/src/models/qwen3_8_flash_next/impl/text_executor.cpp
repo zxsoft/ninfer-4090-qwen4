@@ -990,7 +990,7 @@ void FlashNextTextExecutor::draft_mtp_tokens(LaneHandle handle, std::int32_t tok
 
     Tensor carried_hidden = alloc_.round_tensors().mtp_carried_hidden;
     CUDA_CHECK(cudaMemcpyAsync(carried_hidden.data, backbone_hidden.data,
-                               10'240 * sizeof(std::uint16_t), cudaMemcpyDeviceToDevice,
+                               static_cast<std::size_t>(geometry::kConcat) * sizeof(std::uint16_t), cudaMemcpyDeviceToDevice,
                                device_.stream));
     for (std::uint32_t k = 0; k < draft_count; ++k) {
         const auto blocks = std::min(max_blocks, (token_index + static_cast<std::int32_t>(k)) / 4);
