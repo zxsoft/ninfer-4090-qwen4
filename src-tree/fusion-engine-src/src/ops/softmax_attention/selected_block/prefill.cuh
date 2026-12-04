@@ -230,7 +230,10 @@ void selected_attention_prefill_kernel(
 
 #pragma unroll
     for (int hi = 0; hi < 3; ++hi) {
-        const int head      = warp + hi * kMmaWarps;
+        const int head = warp + hi * kMmaWarps;
+        // Only the kv group's real heads exist: Flash-Next has 12 per group (3 warps x 4), Qwen4
+        // has 8, so the third pass would write past the token's head block into the next token.
+        if (head >= kHeadsPerKv) { break; }
         const float inv_sum = running_sum[hi] > 0.0F ? 1.0F / running_sum[hi] : 0.0F;
         auto* out_ptr       = output + static_cast<std::int64_t>(token) * kQueryHeads * kHeadDim +
                         (q0 + head) * kHeadDim + lane * 8;
