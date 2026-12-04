@@ -1,7 +1,7 @@
 // Shared-memory lifetimes: Q is live for the entire CTA; K then V share one tile.
-constexpr int kHeadDim = 256;
+constexpr int kHeadDim = selected_block_geometry::kHeadDim;
 constexpr int kQueryHeads = 16;
-constexpr int kKvHeads = 2;
+constexpr int kKvHeads = selected_block_geometry::kQsaKvHeads;
 constexpr int kPageTokens = 64;
 constexpr int kSelectedBlocks = 512;
 constexpr float kScale = 0.0625F;
