@@ -313,14 +313,34 @@ public:
             // itself is opaque (weight/NNN). Resolve the binding so callers probing a parameter name
             // still get a descriptor.
             const auto binding = directory.bindings.find(std::string(name));
+            const bool debug_find = std::getenv("NINFER_DEBUG_FIND") != nullptr &&
+                                    std::string(name).find("experts/gate_up") != std::string::npos;
+            if (debug_find) {
+                std::fprintf(stderr, "[find] name=%s binding=%s\n", std::string(name).c_str(),
+                             binding == directory.bindings.end() ? "miss" : "hit");
+            }
             if (binding == directory.bindings.end() || binding->second.parts.empty()) {
                 return nullptr;
+            }
+            if (debug_find) {
+                std::fprintf(stderr, "[find] parts=%zu object.index=%zu objects.size=%zu\n",
+                             binding->second.parts.size(),
+                             binding->second.parts.front().object.index,
+                             directory.objects.size());
             }
             const auto& object =
                 directory.objects.at(binding->second.parts.front().object.index);
             const auto* tensor = std::get_if<artifact::TensorObject>(&object);
+            if (debug_find) {
+                std::fprintf(stderr, "[find] variant=%s\n",
+                             tensor == nullptr ? "resource" : tensor->id.c_str());
+            }
             if (tensor == nullptr) { return nullptr; }
             found = index.find(tensor->id);
+            if (debug_find) {
+                std::fprintf(stderr, "[find] index.find(%s) -> %s\n", tensor->id.c_str(),
+                             found == index.end() ? "miss" : "hit");
+            }
             if (found == index.end()) { return nullptr; }
         }
         auto& cache       = descriptors();

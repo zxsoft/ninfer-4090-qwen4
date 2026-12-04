@@ -208,9 +208,12 @@ MoePlan bind_moe(Binder& binder, const std::string& prefix, NumericFormat expert
             throw artifact::ArtifactError("port: " + prefix +
                                           "expert bank mixes gguf blocks with another format");
         }
-        gate_up_format = probed_gate_up;
-        down_format    = probed_down;
     }
+    // Block-6: the probe used to be applied only inside the gguf branch, so a bank stored in any
+    // other format silently kept the caller's default (NVFP4) and failed the exact-format check.
+    // The container is authoritative for every bank, not just ggml blocks.
+    gate_up_format = probed_gate_up;
+    down_format    = probed_format("experts/down");
     const auto layout_of = [](NumericFormat format) {
         if (is_gguf(format)) { return kGgufLayout; }
         return format == NumericFormat::NVFP4 ? kExpertLayout : kBf16Layout;
