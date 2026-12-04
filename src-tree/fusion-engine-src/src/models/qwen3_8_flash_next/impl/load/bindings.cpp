@@ -282,10 +282,20 @@ GdnPlan bind_gdn(Binder& binder, const std::string& prefix) {
         .norm = bind_device(binder, prefix + "norm", NumericFormat::BF16, kBf16Layout,
                             {geometry::kGdnValueDim}),
         .query_key_value_z =
-            bind_device(binder, prefix + "query_key_value_z", NumericFormat::FP8_E4M3FN_ROW_F32,
-                        kFp8Layout, {geometry::kGdnQkvZ, geometry::kHidden}),
-        .output = bind_device(binder, prefix + "output", NumericFormat::FP8_E4M3FN_ROW_F32,
-                              kFp8Layout, {2'560, 6'144}),
+            bind_device(binder, prefix + "query_key_value_z",
+                        declared("query_key_value_z", NumericFormat::FP8_E4M3FN_ROW_F32,
+                                 kFp8Layout)
+                            .first,
+                        declared("query_key_value_z", NumericFormat::FP8_E4M3FN_ROW_F32,
+                                 kFp8Layout)
+                            .second,
+                        {geometry::kGdnQkvZ, geometry::kHidden}),
+        .output = bind_device(binder, prefix + "output",
+                             declared("output", NumericFormat::FP8_E4M3FN_ROW_F32, kFp8Layout)
+                                 .first,
+                             declared("output", NumericFormat::FP8_E4M3FN_ROW_F32, kFp8Layout)
+                                 .second,
+                             {geometry::kHidden, geometry::kGdnOut}),
     };
 }
 

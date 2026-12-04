@@ -6,6 +6,8 @@ Official checkpoint names and quantization assignments live in official_recipes.
 
 from __future__ import annotations
 
+import torch
+
 from math import isfinite, isqrt
 from pathlib import Path
 import struct
@@ -449,6 +451,7 @@ class _Builder:
         offset=0,
         rows=None,
         transpose=None,
+        concat_names=None,
     ):
         shape = tuple(shape)
         original = shape if source_shape is None else tuple(source_shape)
@@ -467,6 +470,41 @@ class _Builder:
                     selected_name = selected_name.replace(
                         "model.", "model.language_model.", 1
                     )
+            if concat_names is not None:
+                # Several checkpoint tensors fused into one logical parameter (e.g. Qwen4's
+                # in_proj_a + in_proj_b -> a_b_projection). Rows are concatenated in order.
+                if format is not None:
+                    raise ValueError(f"{name}: concatenated source requires value access")
+                from .sources.logical import LogicalSource
+
+                parts = []
+                for part_name, part_rows in concat_names:
+                    ref = matrix_source(
+                        selected, part_name, (part_rows, original[-1]), None
+                    )
+                    parts.append(ref)
+                total_rows = sum(rows_ for _, rows_ in concat_names)
+                width = original[-1]
+                bounds = []
+                acc = 0
+                for part in parts:
+                    bounds.append((acc, acc + part.shape[0]))
+                    acc += part.shape[0]
+
+                def read_values(begin, end, parts=parts, bounds=bounds, width=width):
+                    chunks = []
+                    for part, (lo, hi) in zip(parts, bounds):
+                        start = lo * width
+                        stop = hi * width
+                        if end <= start or begin >= stop:
+                            continue
+                        chunks.append(part.values(max(begin, start) - start,
+                                                  min(end, stop) - start))
+                    return chunks[0] if len(chunks) == 1 else torch.cat(chunks)
+
+                return LogicalSource((total_rows, width),
+                                     f"{name}:concat", read_values)
+
             if transpose is not None:
                 if format is not None:
                     raise ValueError(f"{name}: transpose source requires value access")
@@ -542,8 +580,57 @@ class _Builder:
         self.group(*roles[:2])
         self.group(*roles[2:])
 
+    def gdn_fused(self, prefix, source_prefix, store, config):
+        """Qwen4 GDN: the binder addresses seven fused parameters, the checkpoint stores them split."""
+        h = config["hidden_size"]
+        kg = config["linear_num_key_heads"] * config["linear_key_head_dim"]
+        vg = config["linear_num_value_heads"] * config["linear_value_head_dim"]
+        nv = config["linear_num_value_heads"]
+        dv = config["linear_value_head_dim"]
+        taps = config["linear_conv_kernel_dim"]
+        channels = 2 * kg + vg
+        source_prefix += "linear_attn."
+        for role, field in (("a_log", "A_log"), ("dt_bias", "dt_bias")):
+            self.add(prefix + "gdn/" + role, store, source_prefix + field, (nv,), direct="fp32")
+        self.add(
+            prefix + "gdn/convolution",
+            store,
+            source_prefix + "conv1d.weight",
+            (taps, channels),
+            source_shape=(channels, 1, taps),
+            transpose=(2, 0, 1),
+        )
+        self.add(
+            prefix + "gdn/a_b_projection",
+            store,
+            source_prefix + "in_proj_a.weight",
+            (2 * nv, h),
+            inputs=(prefix + "mixer_input",),
+            concat_names=[(source_prefix + "in_proj_a.weight", nv),
+                          (source_prefix + "in_proj_b.weight", nv)],
+        )
+        self.add(prefix + "gdn/norm", store, source_prefix + "norm.weight", (dv,))
+        self.add(
+            prefix + "gdn/query_key_value_z",
+            store,
+            source_prefix + "in_proj_qkv.weight",
+            (channels + vg, h),
+            inputs=(prefix + "mixer_input",),
+            concat_names=[(source_prefix + "in_proj_qkv.weight", channels),
+                          (source_prefix + "in_proj_z.weight", vg)],
+        )
+        self.add(
+            prefix + "gdn/output",
+            store,
+            source_prefix + "out_proj.weight",
+            (h, vg),
+            inputs=(prefix + "gdn/output_product",),
+        )
+
     def gdn(self, prefix, source_prefix, store, config):
         h = config["hidden_size"]
+        if getattr(self, "qwen4", False):
+            return self.gdn_fused(prefix, source_prefix, store, config)
         kg = config["linear_num_key_heads"] * config["linear_key_head_dim"]
         vg = config["linear_num_value_heads"] * config["linear_value_head_dim"]
         nv, dv, taps = (

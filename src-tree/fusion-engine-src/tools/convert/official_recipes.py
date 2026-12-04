@@ -64,7 +64,12 @@ def _dense_groupwise(model, recipe, vocabulary, gate_up=Q4, *, method=grouped_ab
     # a_log / dt_bias carry no projection inputs, so the loop below would skip them and they would
     # keep the checkpoint's fp32 dtype; the engine binds them in BF16.
     for name in model.parameters:
-        if name.startswith("text/layers/") and name.endswith(("/gdn/a_log", "/gdn/dt_bias")):
+        if not name.startswith("text/layers/"):
+            continue
+        if name.endswith(("/gdn/a_log", "/gdn/dt_bias", "/gdn/a_b_projection",
+                          "/gdn/query_key_value_z", "/gdn/output")):
+            # Small or concatenated GDN tensors: the engine binds them in BF16, and a fused param
+            # built from several sources cannot be quantised per-row anyway.
             _assign(recipe, name, "bf16", method=cast_direct)
     for name, parameter in model.parameters.items():
         if not name.startswith("text/layers/") or not parameter.projection:
@@ -150,6 +155,8 @@ def qwen4_35b_a3b(model, recipe, sources):
     for name, parameter in model.parameters.items():
         if not name.startswith("text/layers/") or not parameter.projection:
             continue
+        if name.endswith(("/gdn/a_b_projection", "/gdn/query_key_value_z", "/gdn/output")):
+            continue   # already assigned above as BF16
         if name.endswith(
             (
                 "/gdn/a_projection", "/gdn/b_projection",
