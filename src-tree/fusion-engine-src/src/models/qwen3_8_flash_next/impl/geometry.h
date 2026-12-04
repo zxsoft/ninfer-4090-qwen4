@@ -37,7 +37,7 @@ inline constexpr int kMoeInter    = 640;
 inline constexpr int kSharedInter = 640;
 inline constexpr int kHeadDim     = 256;
 inline constexpr int kQsaHeads    = 24;
-inline constexpr int kQsaKvHeads  = 8;
+inline constexpr int kQsaKvHeads  = 2;   // 13312 = 2*6144 + 2*512 反推
 inline constexpr int kGdnHeads    = 24;
 inline constexpr int kGdnValueHeads = 48;
 inline constexpr int kGdnHeadDim  = 128;
@@ -48,8 +48,47 @@ inline constexpr int kGdnHeadDim  = 128;
 inline constexpr int kStreams        = 4;                    // hyper-connection streams
 inline constexpr int kConcat         = kHidden * kStreams;    // 10240 / 8192
 inline constexpr int kExpertGateUp   = 2 * kMoeInter;         // 1280 / 1024
-inline constexpr int kQsaQkv         = kQsaHeads * kHeadDim;  // query width (before the gate)
-inline constexpr int kQsaOut         = kQsaQkv;               // output projection rows
-inline constexpr int kIndexerWidth   = kHidden / 4;           // 640 / 512
+inline constexpr int kQsaQkv         = kQsaHeads * kHeadDim;      // query width (before the gate)
+inline constexpr int kQsaKvWidth     = kQsaKvHeads * kHeadDim;    // 512 both instances
+inline constexpr int kQsaOut         = kQsaQkv;                   // output projection rows
+// Fused query+gate+key+value projection: query and its gate are stored back to back
+// (q_gate_order = all_query_heads_then_all_gate_heads), then the two KV heads.
+// Flash-Next: 2*6144 + 2*512 = 13312; Qwen4: 2*4096 + 2*512 = 9216.
+inline constexpr int kQsaQkvFused    = 2 * kQsaQkv + 2 * kQsaKvWidth;
+inline constexpr int kIndexerWidth   = kHidden / 4;               // 640 / 512
+inline constexpr int kIndexerHeadDim = 128;                       // both instances
+inline constexpr int kGdnOut         = kGdnValueHeads * kGdnHeadDim;  // 6144 / 4096
+
+// The default instance must reproduce, to the digit, the literals the port hard-coded before this
+// header existed. These assertions are the refactor's equivalence proof: if any formula drifts,
+// the build fails instead of a container failing to bind at runtime.
+#ifndef NINFER_QWEN4_GEOMETRY
+static_assert(kHidden == 2560);
+static_assert(kTextLayers == 48);
+static_assert(kExperts == 512);
+static_assert(kMoeInter == 640);
+static_assert(kSharedInter == 640);
+static_assert(kStreams == 4);
+static_assert(kConcat == 10240);
+static_assert(kExpertGateUp == 1280);
+static_assert(kQsaQkv == 6144);
+static_assert(kQsaKvWidth == 512);
+static_assert(kQsaQkvFused == 13312);
+static_assert(kQsaOut == 6144);
+static_assert(kIndexerWidth == 640);
+static_assert(kGdnOut == 6144);
+#else
+static_assert(kHidden == 2048);
+static_assert(kTextLayers == 40);
+static_assert(kExperts == 256);
+static_assert(kMoeInter == 512);
+static_assert(kConcat == 8192);
+static_assert(kExpertGateUp == 1024);
+static_assert(kQsaQkv == 4096);
+static_assert(kQsaQkvFused == 9216);
+static_assert(kQsaOut == 4096);
+static_assert(kIndexerWidth == 512);
+static_assert(kGdnOut == 4096);
+#endif
 
 } // namespace ninfer::models::qwen3_8_flash_next::detail::geometry

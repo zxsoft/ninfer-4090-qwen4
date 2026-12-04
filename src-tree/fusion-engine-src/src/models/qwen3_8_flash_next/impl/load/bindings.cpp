@@ -255,14 +255,21 @@ AttentionPlan bind_attention(Binder& binder, const std::string& prefix,
     };
     return {
         .indexer_query_key =
-            bind("indexer/query_key", NumericFormat::BF16, kBf16Layout, {640, 2'560}),
-        .indexer_key_norm   = bind("indexer/key_norm", NumericFormat::BF16, kBf16Layout, {128}),
-        .indexer_query_norm = bind("indexer/query_norm", NumericFormat::BF16, kBf16Layout, {128}),
-        .key_norm           = bind("key_norm", NumericFormat::BF16, kBf16Layout, {256}),
-        .query_norm         = bind("query_norm", NumericFormat::BF16, kBf16Layout, {256}),
+            bind("indexer/query_key", NumericFormat::BF16, kBf16Layout,
+                 {geometry::kIndexerWidth, geometry::kHidden}),
+        .indexer_key_norm   = bind("indexer/key_norm", NumericFormat::BF16, kBf16Layout,
+                                   {geometry::kIndexerHeadDim}),
+        .indexer_query_norm = bind("indexer/query_norm", NumericFormat::BF16, kBf16Layout,
+                                   {geometry::kIndexerHeadDim}),
+        .key_norm           = bind("key_norm", NumericFormat::BF16, kBf16Layout,
+                                   {geometry::kHeadDim}),
+        .query_norm         = bind("query_norm", NumericFormat::BF16, kBf16Layout,
+                                   {geometry::kHeadDim}),
         .query_gate_key_value =
-            bind("query_gate_key_value", projection_format, projection_layout, {13'312, 2'560}),
-        .output = bind("output", projection_format, projection_layout, {2'560, 6'144}),
+            bind("query_gate_key_value", projection_format, projection_layout,
+                 {geometry::kQsaQkvFused, geometry::kHidden}),
+        .output = bind("output", projection_format, projection_layout,
+                       {geometry::kHidden, geometry::kQsaOut}),
     };
 }
 
