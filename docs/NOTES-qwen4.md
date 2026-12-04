@@ -1,3 +1,25 @@
+## 第 206 轮：发现 staging 按固定 8-token 波宽工作（与实际 1 token 不符）
+
+把 `NINFER_FLASH_NEXT_EXPERTS_SLOTS` 压到 8 触发了一条极有价值的报错：
+
+```
+Flash-Next expert staging: this call needs 19 distinct experts but its destination
+holds only 8 (tokens=8, paths=64, pooled=0)
+```
+
+**tokens=8、paths=64** —— 但这次解码只有 **1** 个 token。
+
+说明 staging 用的是固定的**波宽 8**（decode 的最大 token 数），
+而不是实际 token 数。若该路径会去读 ids/alpha 张量里第 2..8 个 token 的数据，
+而张量只有 1 列，就会读到缓冲区之外（或读到陈旧数据），
+进而得到非法 expert id → 越界访问 → 正是第 2 轮崩溃的可能来源。
+
+### 下一步（很具体）
+
+定位 staging 里 `tokens` 的来源（当前怀疑取自 `kFlashNextRouteDecodeMaxTokens`
+或 `kMaxStagedTokens` 而非真实的 `ids.ne[1]`），改为实际 token 数后重测。
+这条线索比之前所有假设都更贴近"第 2 轮才崩"的现象。
+
 ## 第 205 轮：racecheck 在本机不可用（显存不足）
 
 尝试用 `compute-sanitizer --tool racecheck` 定位第 2 轮崩溃，结果：
