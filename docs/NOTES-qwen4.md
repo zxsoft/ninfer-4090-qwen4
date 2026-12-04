@@ -771,3 +771,31 @@ mixer 会被调用约 160 次，前 ~157 次是 `tokens=23`，
 
 按上文「调试方法论」一节的 `setarch -R` + `addr2line` 组合，
 把探针钉在正确的调用点上再逐层二分，是最短路径。
+
+## 第 151 轮：单 token 路径的 NaN 首次定位到具体层
+
+用 `[layerA]` 探针（该探针确实位于 `flash_next_text_decode_core` 的
+`tokens=1` 那一遍，此前误以为"全绿"是因为我只看了输出前几行）：
+
+```
+[layerA] 38 bad=8192/8192
+[layerA] 39 bad=8192/8192
+```
+
+**第 0..37 层全部干净，NaN 从第 38 层开始。**
+
+而 40 层里 QSA 是 3,7,11,…,35,39（10 层），其余为 GDN：
+
+| 层 | 类型 | 序号 | 备注 |
+|---|---|---|---|
+| 37 | GDN | gdn_ordinal 28 | ✅ 干净 |
+| **38** | GDN | **gdn_ordinal 29** | ❌ 首个 NaN |
+| **39** | QSA | **qsa_ordinal 9** | ❌ |
+
+即**两种层各自的最后一个槽位同时出问题** → 强烈提示状态数组/槽位按
+"少一个"分配，或最后槽位的 stride 与前面不一致（例如按
+kGdnLayers-1 / kQsaLayers-1 计算，或 slot 索引用了 0 基与 1 基混用）。
+
+下一步：核对 `convolution_states` / `qsa_attention_caches` 的槽位总数与
+`source_slot`/`destination_slot` 的取值范围（gdn.cpp:209 的边界检查用
+`state_slots`），以及第 38/39 层传入的 slot 值。
