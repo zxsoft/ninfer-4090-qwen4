@@ -460,6 +460,16 @@ void flash_next_text_decode_core(const TextModelView& model, const Tensor& embed
                              state.gdn_convolution_states[gdn_idx].ne[1],
                              state.gdn_convolution_states[gdn_idx].ne[2]);
                 {
+                    std::int32_t sv[2] = {-1, -1};
+                    std::int32_t dv[2] = {-1, -1};
+                    cudaMemcpyAsync(sv, source_slots.data, sizeof(sv), cudaMemcpyDeviceToHost, stream);
+                    cudaMemcpyAsync(dv, destination_slots.data, sizeof(dv), cudaMemcpyDeviceToHost, stream);
+                    cudaStreamSynchronize(stream);
+                    std::fprintf(stderr, "[gdn-slot] layer=%zu src=%d,%d dst=%d,%d\n", layer, sv[0],
+                                 sv[1], dv[0], dv[1]);
+                }
+
+                {
                     const auto& st = state.gdn_convolution_states[gdn_idx];
                     const std::size_t n = static_cast<std::size_t>(st.ne[0]) * st.ne[1] * st.ne[2];
                     std::vector<std::uint16_t> host(n);

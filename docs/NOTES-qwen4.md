@@ -1243,3 +1243,33 @@ kProjected = 16'384  → geometry::kGdnQkvZ                        (12'288)
 
 下一步：在 decode 分支打印 `source_slots` / `destination_slots` 的**实际值**
 （不是指针），确认第 2 轮起是否越界。
+
+## 第 172 轮：slot 值合法，conv 越界另有来源
+
+实测 decode 时 GDN 的 slot 值：
+
+```
+[gdn-slot] layer=37 src=1,0 dst=0,0
+[gdn-slot] layer=38 src=1,0 dst=0,0
+```
+
+两个槽位都在 [0, state_slots=2) 内，**合法**。因此上一轮"第 2 轮 slot 非法"
+的假设不成立。
+
+至此 `conv_split_kernel` 的**全部**索引（静态上界 + 动态 slot）都已验证合法，
+但 `CUDA_LAUNCH_BLOCKING=1` 仍把错误定位在该 kernel 之后（gdn_kernels.cu:139）。
+
+### 下一步（应改用工具而非推断）
+
+用 **compute-sanitizer** 直接拿到出错的字节地址与访问类型：
+
+```bash
+compute-sanitizer --tool memcheck \
+  /tmp/build-qwen4/apps/ninfer ~/models/qwen4-self.ninfer \
+  --no-cuda-graph --prompt hi --max-new 2
+```
+
+它会给出 kernel 名、越界的源/目标地址与分配区间，
+比继续人工核对方程更快收敛。注意加上环境变量：
+`NINFER_FLASH_NEXT_DISABLE_MTP=1 NINFER_LINEAR_ROUTES=legacy
+NINFER_FLASH_NEXT_EXPERTS_HOST=1`。
