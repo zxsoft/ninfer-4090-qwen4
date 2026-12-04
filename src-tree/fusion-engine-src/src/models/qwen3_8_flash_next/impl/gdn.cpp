@@ -1,4 +1,8 @@
 #include "models/qwen3_8_flash_next/impl/gdn.h"
+#include <cstdio>
+#include <vector>
+#include <cstdlib>
+#include <cstring>
 #include "models/qwen3_8_flash_next/impl/geometry.h"
 
 #include "ninfer/ops/causal_conv1d_silu.h"
@@ -168,6 +172,29 @@ void flash_next_gdn_decode(const Tensor& input, const GdnWeights& weights,
                                           stream);
     }
 
+    if (std::getenv("NINFER_DEBUG_SAMPLE") != nullptr) {
+        static int gdn_call = 0;
+        ++gdn_call;
+        if (gdn_call >= 29) {
+            const auto bad_of = [&](const Tensor& t) {
+                const std::size_t n = static_cast<std::size_t>(t.ne[0]) * t.ne[1];
+                std::vector<std::uint16_t> host(n);
+                cudaMemcpyAsync(host.data(), t.data, n * sizeof(std::uint16_t),
+                                cudaMemcpyDeviceToHost, stream);
+                cudaStreamSynchronize(stream);
+                std::size_t bad = 0;
+                for (std::size_t i = 0; i < n; ++i) {
+                    const std::uint32_t bits = static_cast<std::uint32_t>(host[i]) << 16U;
+                    float v = 0.0F; std::memcpy(&v, &bits, sizeof(v));
+                    if (!std::isfinite(v)) { ++bad; }
+                }
+                return bad;
+            };
+            std::fprintf(stderr, "[gdn-st] call=%d conv=%zu q=%zu k=%zu v=%zu out=%zu\n", gdn_call,
+                         bad_of(scratch.conv_output), bad_of(scratch.query), bad_of(scratch.key),
+                         bad_of(scratch.value), bad_of(output));
+        }
+    }
     flash_next_gdn_output_gate_launch(scratch, weights.norm, stream);
     ops::linear(scratch.gated_output, weights.output, output, ops::LinearPolicy::A16Only, workspace,
                 stream);
