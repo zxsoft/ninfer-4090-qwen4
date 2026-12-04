@@ -1012,3 +1012,39 @@ conv → q/k/v 提取 → controls(g/beta) → 递推 → output 投影，
 这在工程上等价于"无 KV 递推的朴素解码"，能先交付目标的可验收结果。
 
 建议优先 B，因为它不依赖继续解开这个奇葩 bug。
+
+## 第 161 轮：`extract_bf16_columns` 语义确认 + 偏移问题的影响范围
+
+签名确认（`src/ops/wrapper/scatter.cpp:60`）：
+
+```cpp
+void extract_bf16_columns(const Tensor& source, std::int32_t source_column,
+                          Tensor& destination, cudaStream_t stream);
+// 约束：0 <= source_column <= source.ne[0] - destination.ne[0]
+```
+
+`source_column` 是**行偏移**，宽度由 `destination.ne[0]` 决定。
+
+由此 `gdn.cpp` 里三行提取的实际取值为（Qwen4，`kConcat=8192`）：
+
+| 目标 | 偏移 | 宽度 | 实际读取区间 |
+|---|---|---|---|
+| query | 0 | 2048 | [0, 2048) ✅ |
+| key | `kQsaQkv`=4096 | 2048 | **[4096, 6144) ❌ 与 value 重叠** |
+| value | 4096 | 4096 | [4096, 8192) ✅ |
+
+即 **key 与 value 读的是同一段数据**，key 应为 [2048, 4096)。
+
+但注意：这行位于 `flash_next_gdn_prefill_chunk`（gdn.cpp:186 起），
+而 prefill 在全部 40 层（含第 38 层）都算对了 —— 说明要么我对
+conv_output 的布局假设有误（q+k 合计 4096 而非 2048），
+要么 prefill 的结果对这种错位不敏感。
+
+decode 路径（gdn.cpp:88–186）里只看到 `ops::linear(...)`，
+提取步骤在别处，**需要先定位 decode 的提取代码**，再对比两处的偏移。
+
+### 建议下一步
+
+1. 在 `flash_next_gdn_decode` 内定位 q/k/v 的提取（可能在共享 helper 里），
+   打印三个张量的首值与 prefill 同层对照；
+2. 若确认 decode 用的偏移与 prefill 不同，则对齐它们。
