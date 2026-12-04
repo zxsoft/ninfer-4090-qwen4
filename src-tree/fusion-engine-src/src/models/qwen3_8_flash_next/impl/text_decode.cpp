@@ -298,7 +298,7 @@ void flash_next_text_decode_core(const TextModelView& model, const Tensor& embed
     emit_state("hyper_init", round_ws.hyper_hidden);
 
     // 2. 48-layer execution loop
-    for (std::size_t layer = 0; layer < 48; ++layer) {
+    for (std::size_t layer = 0; layer < geometry::kTextLayers; ++layer) {
         char prefix_buf[32];
         std::snprintf(prefix_buf, sizeof(prefix_buf), "L%02zu_", layer);
         const std::string prefix(prefix_buf);
@@ -317,7 +317,7 @@ void flash_next_text_decode_core(const TextModelView& model, const Tensor& embed
 
         // Attention hyper prepare -> block_input [2560, B]
         if (std::getenv("NINFER_DEBUG_KV") != nullptr &&
-            model.layers[layer].attention_hyper.norm.ne[0] == 0) {
+            model.layers[layer].attention_hyper.norm.ne[0] != geometry::kConcat) {
             std::fprintf(stderr, "[hyper-empty] layer=%zu which=attention\n", layer);
         }
         flash_next_hyper_prepare(round_ws.hyper_hidden, model.layers[layer].attention_hyper,
@@ -365,7 +365,7 @@ void flash_next_text_decode_core(const TextModelView& model, const Tensor& embed
 
         // MLP hyper prepare -> block_input [2560, B]
         if (std::getenv("NINFER_DEBUG_KV") != nullptr &&
-            model.layers[layer].mlp_hyper.norm.ne[0] == 0) {
+            model.layers[layer].mlp_hyper.norm.ne[0] != geometry::kConcat) {
             std::fprintf(stderr, "[hyper-empty] layer=%zu which=mlp\n", layer);
         }
         flash_next_hyper_prepare(round_ws.hyper_hidden, model.layers[layer].mlp_hyper,
@@ -484,7 +484,7 @@ void flash_next_text_prefill_chunk(const TextModelView& model, const Tensor& emb
     emit_state("hyper_init", round_ws.hyper_hidden);
 
     // 2. 48-layer execution loop
-    for (std::size_t layer = 0; layer < 48; ++layer) {
+    for (std::size_t layer = 0; layer < geometry::kTextLayers; ++layer) {
         char prefix_buf[32];
         std::snprintf(prefix_buf, sizeof(prefix_buf), "L%02zu_", layer);
         const std::string prefix(prefix_buf);
@@ -502,6 +502,10 @@ void flash_next_text_prefill_chunk(const TextModelView& model, const Tensor& emb
             emit_state("hyper_after_ple", round_ws.hyper_hidden);
         }
 
+        if (std::getenv("NINFER_DEBUG_KV") != nullptr &&
+            model.layers[layer].attention_hyper.norm.ne[0] != geometry::kConcat) {
+            std::fprintf(stderr, "[hyper-empty-attn2] layer=%zu\n", layer);
+        }
         // Attention hyper prepare -> block_input [2560, T]
         flash_next_hyper_prepare(round_ws.hyper_hidden, model.layers[layer].attention_hyper,
                                  round_ws.hyper_scratch, round_ws.block_input, stream);
@@ -542,6 +546,10 @@ void flash_next_text_prefill_chunk(const TextModelView& model, const Tensor& emb
         stage_ledger_record(stream, FlashNextStageId::Hyper_InjectAttn);
         emit_state(prefix + "hyper_after_attn", round_ws.hyper_hidden);
 
+        if (std::getenv("NINFER_DEBUG_KV") != nullptr &&
+            model.layers[layer].mlp_hyper.norm.ne[0] != geometry::kConcat) {
+            std::fprintf(stderr, "[hyper-empty-mlp2] layer=%zu\n", layer);
+        }
         // MLP hyper prepare -> block_input [2560, T]
         flash_next_hyper_prepare(round_ws.hyper_hidden, model.layers[layer].mlp_hyper,
                                  round_ws.hyper_scratch, round_ws.block_input, stream);

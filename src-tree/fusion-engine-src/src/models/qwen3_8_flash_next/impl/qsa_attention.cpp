@@ -123,6 +123,17 @@ void flash_next_qsa_attention_decode(const Tensor& input, const AttentionWeights
         cache.block_tables.ne[1] <= 0 || cache.block_tables.ne[2] != 1 ||
         cache.block_tables.ne[3] != 1 || !cache.block_tables.is_contiguous() ||
         !aligned_to(cache.block_tables.data, 16) || stream == nullptr) {
+        if (std::getenv("NINFER_DEBUG_KV") != nullptr) {
+            std::fprintf(stderr,
+                         "[qsa] in=(%d,%d) out=(%d,%d) qnorm=%d knorm=%d key=(%d,%d,%d,%d)\n"
+                         "      val=(%d,%d,%d,%d) sel=(%d,%d) cnt=(%d,%d)\n",
+                         input.ne[0], input.ne[1], output.ne[0], output.ne[1],
+                         weights.query_norm.ne[0], weights.key_norm.ne[0], cache.key_pages.ne[0],
+                         cache.key_pages.ne[1], cache.key_pages.ne[2], cache.key_pages.ne[3],
+                         cache.value_pages.ne[0], cache.value_pages.ne[1],
+                         cache.value_pages.ne[2], cache.value_pages.ne[3], selected_blocks.ne[0],
+                         selected_blocks.ne[1], selected_counts.ne[0], selected_counts.ne[1]);
+        }
         throw std::invalid_argument(
             "Flash-Next QSA attention received an invalid exact target view");
     }
@@ -146,8 +157,8 @@ void flash_next_qsa_attention_prefill_chunk(
     Tensor& output, cudaStream_t stream, const QsaStageEmitter& emit, bool use_mma) {
     const std::int32_t tokens = input.ne[1];
     const auto key_dt = cache.key_pages.dtype;
-    if (tokens <= 0 || !exact_tensor(input, DType::BF16, 2'560, tokens) ||
-        !exact_tensor(output, DType::BF16, 2'560, tokens) ||
+    if (tokens <= 0 || !exact_tensor(input, DType::BF16, geometry::kHidden, tokens) ||
+        !exact_tensor(output, DType::BF16, geometry::kHidden, tokens) ||
         !exact_tensor(weights.query_norm, DType::BF16, geometry::kHeadDim) ||
         !exact_tensor(weights.key_norm, DType::BF16, geometry::kHeadDim) ||
         !exact_projection_weight(weights.query_gate_key_value, geometry::kQsaQkvFused, geometry::kHidden) ||

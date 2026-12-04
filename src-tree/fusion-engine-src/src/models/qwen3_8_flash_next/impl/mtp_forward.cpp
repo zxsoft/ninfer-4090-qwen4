@@ -105,6 +105,10 @@ void flash_next_mtp_teacher_extend(const MtpModelView& mtp, const Tensor& embedd
         Tensor next_embeddings = embedding.slice(1, offset, tokens);
         flash_next_mtp_stem(mtp, next_embeddings, ws.previous_hidden, workspace,
                              ws.hyper_hidden, stream);
+        if (std::getenv("NINFER_DEBUG_KV") != nullptr &&
+            mtp.attention_hyper.norm.ne[0] != geometry::kConcat) {
+            std::fprintf(stderr, "[hyper-empty-mtp] mtp attention\n");
+        }
         flash_next_hyper_prepare(ws.hyper_hidden, mtp.attention_hyper, ws.hyper,
                                  ws.attention_input, stream);
         Tensor indexer_projected = workspace.alloc(DType::BF16, {640, tokens}, 256);

@@ -109,7 +109,7 @@ void flash_next_qsa_indexer_prefill_chunk(
     const std::int32_t logical_pages = cache.block_tables.ne[0];
     if (maximum_blocks <= 0 || maximum_blocks > 65'536 ||
         logical_pages < (maximum_blocks + 63) / 64 ||
-        !exact_tensor(input, DType::BF16, 2'560, tokens) || tokens <= 0 ||
+        !exact_tensor(input, DType::BF16, geometry::kHidden, tokens) || tokens <= 0 ||
         !exact_bf16_weight(weights.indexer_query_key, geometry::kIndexerWidth,
                                geometry::kHidden) ||
         !exact_tensor(weights.indexer_query_norm, DType::BF16, geometry::kIndexerHeadDim) ||

@@ -204,8 +204,10 @@ void selected_block_attention(const Tensor& query, const Tensor& positions,
     const int logical = cache.block_tables.ne[0];
     const int rows = cache.block_tables.ne[1];
     if (tokens < 1 || tokens > 262144 || table_row < 0 || table_row >= rows ||
-        !exact(query, DType::BF16, 256, 24, tokens) ||
-        !exact(output, DType::BF16, 256, 24, tokens) || !exact(positions, DType::I32, tokens) ||
+        !exact(query, DType::BF16, selected_block_geometry::kHeadDim,
+               selected_block_geometry::kQsaHeads, tokens) ||
+        !exact(output, DType::BF16, selected_block_geometry::kHeadDim,
+               selected_block_geometry::kQsaHeads, tokens) || !exact(positions, DType::I32, tokens) ||
         !exact(selections, DType::I32, 512, tokens) || !exact(counts, DType::I32, tokens) ||
         (type != DType::BF16 && type != DType::FP8_E4M3FN) || pages <= 0 || logical <= 0 ||
         !exact(cache.keys, type, selected_block_geometry::kHeadDim, 64, selected_block_geometry::kQsaKvHeads, pages) ||

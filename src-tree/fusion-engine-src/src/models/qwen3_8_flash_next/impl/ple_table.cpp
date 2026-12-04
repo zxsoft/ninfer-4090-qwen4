@@ -1,6 +1,7 @@
 ﻿#include "models/qwen3_8_flash_next/impl/ple_table.h"
 
 #include "artifact/file_io.h" // block-7 alignment ④: InputFile::read_direct (unbuffered, aligned)
+#include "models/qwen3_8_flash_next/impl/geometry.h"
 
 #include <bit>
 #include <cstring>
@@ -143,8 +144,8 @@ void gather_ple_rows_compressed(const PleTableView& table,
                                 std::span<std::byte> out_codes,
                                 std::span<std::byte> out_scales) {
     const std::size_t tokens            = global_rows.size();
-    constexpr std::size_t kCodesPerRow  = 80;
-    constexpr std::size_t kScalesPerRow = 20;
+    const std::size_t kCodesPerRow  = static_cast<std::size_t>(geometry::kPleWidth) / 2;
+    const std::size_t kScalesPerRow = static_cast<std::size_t>(geometry::kPleWidth) / 16;
     if (out_codes.size() < tokens * 16 * kCodesPerRow ||
         out_scales.size() < tokens * 16 * kScalesPerRow) {
         throw std::invalid_argument("PLE compressed gather output buffer is too small");

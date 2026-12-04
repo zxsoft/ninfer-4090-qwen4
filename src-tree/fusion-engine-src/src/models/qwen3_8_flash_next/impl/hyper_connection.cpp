@@ -117,8 +117,9 @@ void flash_next_hyper_mix(const Tensor& hidden, const HyperMixerWeights& weights
                           FlashNextHyperWorkspace& scratch, Tensor& block_input,
                           cudaStream_t stream) {
     validate_common(hidden, block_input, scratch);
-    if (!exact_norm(weights.norm) || !exact_bf16_weight(weights.input_mix_down, 320, geometry::kConcat) ||
-        !exact_bf16_weight(weights.input_mix_up, static_cast<std::size_t>(geometry::kConcat), 320) || stream == nullptr) {
+    if (!exact_norm(weights.norm) || !exact_bf16_weight(weights.input_mix_down, geometry::kHcLowRank, geometry::kConcat) ||
+        !exact_bf16_weight(weights.input_mix_up, static_cast<std::size_t>(geometry::kConcat),
+                           geometry::kHcLowRank) || stream == nullptr) {
         throw std::invalid_argument("Flash-Next hyper mixer received invalid weights");
     }
     flash_next_hyper_mix_launch(hidden, weights, scratch, block_input, stream);

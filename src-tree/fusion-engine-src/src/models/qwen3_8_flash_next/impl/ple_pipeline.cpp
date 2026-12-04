@@ -1,6 +1,7 @@
 ﻿#include "models/qwen3_8_flash_next/impl/ple_pipeline.h"
 
 #include "artifact/file_io.h" // block-7 alignment ④: the direct-read handle type
+#include "models/qwen3_8_flash_next/impl/geometry.h"
 #include "core/arena.h"
 #include "models/qwen3_8_flash_next/impl/ple_decode_kernels.h"
 
@@ -20,10 +21,10 @@
 namespace ninfer::models::qwen3_8_flash_next::detail {
 namespace {
 
-constexpr std::size_t kPleOutputWidth          = 16 * kPleRowWidth;
-constexpr std::size_t kPleTokenBytes           = kPleOutputWidth * sizeof(std::uint16_t);
-constexpr std::size_t kPleCodesPerRow          = 80;
-constexpr std::size_t kPleScalesPerRow         = 20;
+constexpr std::size_t kPleOutputWidth = 16 * static_cast<std::size_t>(geometry::kPleWidth);
+constexpr std::size_t kPleTokenBytes  = kPleOutputWidth * sizeof(std::uint16_t);
+constexpr std::size_t kPleCodesPerRow  = static_cast<std::size_t>(geometry::kPleWidth) / 2;
+constexpr std::size_t kPleScalesPerRow = static_cast<std::size_t>(geometry::kPleWidth) / 16;
 constexpr std::size_t kPleCompressedRowBytes   = kPleCodesPerRow + kPleScalesPerRow; // 100
 constexpr std::size_t kPleCompressedTokenBytes = 16 * kPleCompressedRowBytes;       // 1600
 
