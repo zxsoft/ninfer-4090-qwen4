@@ -266,8 +266,11 @@ void FlashNextRuntimeAllocation::materialize_views() {
 
     const auto used_bytes = static_cast<std::size_t>(cur - static_cast<std::byte*>(storage_->p));
     if (used_bytes > storage_->bytes) {
-        std::fprintf(stderr, "[layout] used=%zu allocated=%zu over=%zu\n", used_bytes,
-                     storage_->bytes, used_bytes - storage_->bytes);
+        std::fprintf(stderr,
+                     "[layout] used=%zu allocated=%zu over=%zu workspace=%zu graph=%zu total=%zu\n",
+                     used_bytes, storage_->bytes, used_bytes - storage_->bytes,
+                     plan_.workspace_bytes, plan_.cuda_graph_allowance_bytes,
+                     plan_.total_device_bytes);
         throw std::overflow_error("Flash-Next runtime layout exceeded allocated device buffer");
     }
 }
