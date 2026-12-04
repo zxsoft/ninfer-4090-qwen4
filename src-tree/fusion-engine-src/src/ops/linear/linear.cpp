@@ -64,6 +64,10 @@ void validate_linear_semantics(const Tensor& x, const Weight& w, const Tensor& o
         throw std::invalid_argument("linear: weight n/k must be positive");
     }
     if (x.ne[0] != w.k || out.ne[0] != w.n || out.ne[1] != x.ne[1]) {
+        if (std::getenv("NINFER_DEBUG_KV") != nullptr) {
+            std::fprintf(stderr, "[linear] x=(%d,%d) out=(%d,%d) w=(n=%d,k=%d)\n", x.ne[0], x.ne[1],
+                         out.ne[0], out.ne[1], w.n, w.k);
+        }
         throw std::invalid_argument("linear: expected [K,T] x [N,K] -> [N,T]");
     }
     if (!x.is_contiguous() || !out.is_contiguous()) {
