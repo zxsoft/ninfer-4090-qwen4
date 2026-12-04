@@ -1596,3 +1596,14 @@ memcheck 干净；**第 2 个解码轮必然 IllegalAddress**；无 tok/s。
 
 第 2 个解码轮的 `IllegalAddress` 依旧未定位。所有"配置层面"的手段都无效，
 说明必须从代码层面（racecheck 或指针对比）继续。
+
+## 第 198 轮：流水线模式需要显式声明每卡空闲显存
+
+`--devices 0,0`（同卡流水线，走另一套执行结构）启动时报：
+
+```
+error: free memory was not given for every device in the plan
+```
+
+即该模式需要额外提供每台设备的空闲显存。若能补上这个参数并跑通，
+它会绕过当前的单卡执行路径，可作为**验证"故障是否与单卡路径绑定"**的对照实验。
