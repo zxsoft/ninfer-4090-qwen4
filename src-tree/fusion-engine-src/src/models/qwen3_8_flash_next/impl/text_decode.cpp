@@ -668,7 +668,7 @@ void flash_next_text_prefill_chunk(const TextModelView& model, const Tensor& emb
                                          round_ws.block_output, stream);
         }
         emit_state(prefix + "attn_block_output", round_ws.block_output);
-        if (std::getenv("NINFER_DEBUG_SAMPLE") != nullptr && layer < 2) {
+        if (std::getenv("NINFER_DEBUG_SAMPLE") != nullptr && layer < 5) {
             const std::size_t n = static_cast<std::size_t>(round_ws.block_output.ne[0]) *
                                   round_ws.block_output.ne[1];
             std::vector<std::uint16_t> host(n);
@@ -707,7 +707,7 @@ void flash_next_text_prefill_chunk(const TextModelView& model, const Tensor& emb
         flash_next_moe(round_ws.block_input, model.layers[layer].moe, round_ws.block_output,
                        workspace, stream);
         emit_state(prefix + "mlp_block_output", round_ws.block_output);
-        if (std::getenv("NINFER_DEBUG_SAMPLE") != nullptr && layer < 2) {
+        if (std::getenv("NINFER_DEBUG_SAMPLE") != nullptr && layer < 5) {
             const std::size_t n = static_cast<std::size_t>(round_ws.block_output.ne[0]) *
                                   round_ws.block_output.ne[1];
             std::vector<std::uint16_t> host(n);
