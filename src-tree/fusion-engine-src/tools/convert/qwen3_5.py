@@ -968,7 +968,22 @@ def build_model(
         c + "/final_hidden" for c in ("mtp", "dflash", "dflash2") if c in selected
     )
     builder.add("text/output_head", base, head_source, (r, h), inputs=head_inputs)
-    builder.add("text/final_norm", base, text_prefix + "norm.weight", (h,))
+    _raw_cfg = base.config.get("text_config", base.config)
+    if "hc_count" in _raw_cfg:   # Qwen4 mainline only: the normalized config drops this field
+        # Qwen4 mainline ends with a hyper-connection mixer instead of a plain final norm:
+        # 4 streams of h, a per-stream norm, and a low-rank (h/8) input mixer pair.
+        concat = 4 * h
+        lowrank = h // 8
+        builder.add("text/hyper_connection/norm", base,
+                    text_prefix + "hyper_connection_mixer.hc_norm.weight", (concat,))
+        builder.add("text/hyper_connection/input_mix/down", base,
+                    text_prefix + "hyper_connection_mixer.input_mix_weight_down.weight",
+                    (lowrank, concat))
+        builder.add("text/hyper_connection/input_mix/up", base,
+                    text_prefix + "hyper_connection_mixer.input_mix_weight_up.weight",
+                    (concat, lowrank))
+    else:
+        builder.add("text/final_norm", base, text_prefix + "norm.weight", (h,))
     for i, kind in enumerate(config["layer_types"]):
         builder.block(
             f"text/layers/{i}/", text_prefix + f"layers.{i}.", base, config, kind

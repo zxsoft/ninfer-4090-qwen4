@@ -57,6 +57,7 @@ inline constexpr int kQsaOut         = kQsaQkv;                   // output proj
 inline constexpr int kQsaQkvFused    = 2 * kQsaQkv + 2 * kQsaKvWidth;
 inline constexpr int kIndexerWidth   = kHidden / 4;               // 640 / 512
 inline constexpr int kIndexerHeadDim = 128;                       // both instances
+inline constexpr int kHcLowRank     = kHidden / 8;             // 320 (2560/8) / 256 (2048/8)
 inline constexpr int kGdnKeyDim      = 128;                       // linear_key_head_dim
 inline constexpr int kGdnValueDim    = 128;                       // linear_value_head_dim
 // GDN input projection: query+key are per key head, value per value head.
@@ -90,6 +91,7 @@ static_assert(kGdnInQkv == 10240);
 static_assert(kGdnZ == 6144);
 static_assert(kGdnQkvZ == 16384);
 static_assert(kGdnAB == 96);
+static_assert(kHcLowRank == 320);
 static_assert(kGdnOut == 6144);
 #else
 static_assert(kHidden == 2048);
@@ -106,6 +108,7 @@ static_assert(kGdnInQkv == 8192);
 static_assert(kGdnZ == 4096);
 static_assert(kGdnQkvZ == 12288);
 static_assert(kGdnAB == 64);
+static_assert(kHcLowRank == 256);
 static_assert(kGdnOut == 4096);
 #endif
 
