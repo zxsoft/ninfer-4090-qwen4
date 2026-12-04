@@ -1182,3 +1182,40 @@ cudaErrorIllegalAddress
    作为行宽（见 expert_staging.cpp:282–304），Qwen4 的 hidden 是 2'048，
    若某处把 2'560 当作**步长**去索引，就会越界；
 3. 之后即可稳定生成并测 tok/s。
+
+## 第 168–169 轮：模型已能出字，但多轮解码在 expert staging 崩溃
+
+### 已修复（本轮）
+
+`gdn_kernels.cu` 三个残留字面量：
+
+```cpp
+kQkRows    = 2'048   → geometry::kGdnKeyDim * kGdnKeyHeads
+kValueRows = 6'144   → geometry::kGdnValueHeads * kGdnValueDim  (4'096)
+kProjected = 16'384  → geometry::kGdnQkvZ                        (12'288)
+```
+
+`kProjected` 是跨 batch 步长，偏大 4'096 会让第 2 个 token 起读越界。
+
+### 当前可复现的行为
+
+每次运行都能生成 **1–2 个可读 token**，例如：
+`Giải.` / `超导.` / `ühl.` / `RunWith.`
+—— 说明 40 层前向 + MoE + PLE + 采样链路是正确工作的。
+
+随后在 `expert_staging.cpp:2190` 的 `cudaStreamSynchronize` 处
+报 `cudaErrorIllegalAddress` 并 core dump。
+
+已排除：
+- `NINFER_FLASH_NEXT_CPU_EXPERT_SERVE=0`（关掉 host 前向服务面）仍然崩溃
+  → 不是 serve 面（`serve_forward` 本来就因 `gate_up.columns == 2'560`
+  的判定在 Qwen4 上是 false）
+- 关闭 `NINFER_FLASH_NEXT_EXPERTS_HOST` 会 OOM（24 GB 装不下），该路径必须开
+
+### 下一步
+
+非法访问发生在 MoE 相关 kernel 上。最可能仍是 expert 的 stride/尺寸派生自
+`2'560`（Flash-Next hidden）而非 `geometry::kHidden`（2'048）。
+用 `CUDA_LAUNCH_BLOCKING=1` 已定位到 `gdn_kernels.cu:139` 之前那次修复；
+第二次的报错点仍在 `expert_staging.cpp:2190`，需要在它之前的那批 launch 里
+继续用同样方法逐一定位（重点：expert 的 gate_up/down 的行列步长）。
