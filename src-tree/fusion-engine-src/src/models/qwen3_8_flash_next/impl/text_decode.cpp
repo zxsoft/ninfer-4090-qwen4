@@ -316,6 +316,10 @@ void flash_next_text_decode_core(const TextModelView& model, const Tensor& embed
         }
 
         // Attention hyper prepare -> block_input [2560, B]
+        if (std::getenv("NINFER_DEBUG_KV") != nullptr &&
+            model.layers[layer].attention_hyper.norm.ne[0] == 0) {
+            std::fprintf(stderr, "[hyper-empty] layer=%zu which=attention\n", layer);
+        }
         flash_next_hyper_prepare(round_ws.hyper_hidden, model.layers[layer].attention_hyper,
                                  round_ws.hyper_scratch, round_ws.block_input, stream);
         emit_state(prefix + "attn_block_input", round_ws.block_input);
@@ -360,6 +364,10 @@ void flash_next_text_decode_core(const TextModelView& model, const Tensor& embed
         emit_state(prefix + "hyper_after_attn", round_ws.hyper_hidden);
 
         // MLP hyper prepare -> block_input [2560, B]
+        if (std::getenv("NINFER_DEBUG_KV") != nullptr &&
+            model.layers[layer].mlp_hyper.norm.ne[0] == 0) {
+            std::fprintf(stderr, "[hyper-empty] layer=%zu which=mlp\n", layer);
+        }
         flash_next_hyper_prepare(round_ws.hyper_hidden, model.layers[layer].mlp_hyper,
                                  round_ws.hyper_scratch, round_ws.block_input, stream);
         emit_state(prefix + "mlp_block_input", round_ws.block_input);

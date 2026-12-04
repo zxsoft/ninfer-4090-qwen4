@@ -201,7 +201,14 @@ Package::SequencePlanner Package::make_sequence_planner(DeviceContext& device,
     (void)weights_profile;
     const std::uint32_t max_concurrency = std::clamp(options.max_concurrency, 1u, 8u);
     const bool is_mtp = options.speculative.backend == SpeculativeBackend::Mtp;
-    const std::uint32_t draft_tokens = is_mtp ? options.speculative.draft_tokens : 0u;
+    // A text-only artifact has no draft head; recording MTP ops against an empty plan shows up as
+    // "hyper connection received invalid weights", so allow forcing the draft path off by name.
+    const bool mtp_disabled_by_env = [] {
+        const char* value = std::getenv("NINFER_FLASH_NEXT_DISABLE_MTP");
+        return value != nullptr && value[0] != '\0' && std::strcmp(value, "0") != 0;
+    }();
+    const std::uint32_t draft_tokens =
+        (is_mtp && !mtp_disabled_by_env) ? options.speculative.draft_tokens : 0u;
     const std::uint32_t floor_slots =
         detail::flash_next_floor_slots(max_concurrency, draft_tokens);
     const std::uint32_t cont_cap_limit =
