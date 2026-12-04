@@ -343,9 +343,12 @@ AttentionPlan bind_attention(Binder& binder, const std::string& prefix,
         // stores it in whatever format its recipe chose, and the fused q+gate+k+v matrix has no
         // single canonical encoding.
         .query_gate_key_value =
-            bind("query_gate_key_value", declared_gate_up.first, declared_gate_up.second,
+            // Use the QType-based policy format: `declared_format()` returns the port's
+            // NumericFormat, whose numeric value does not line up with QType (BF16 is 28 there and
+            // 4 here), so passing it through silently selects a ggml block format instead.
+            bind("query_gate_key_value", projection_format, projection_layout,
                  {geometry::kQsaQkvFused, geometry::kHidden}),
-        .output = bind("output", declared_out.first, declared_out.second,
+        .output = bind("output", projection_format, projection_layout,
                        {geometry::kHidden, geometry::kQsaOut}),
     };
 }
@@ -494,7 +497,10 @@ ArtifactLoadPlan bind_artifact(Binder& binder, LoadFeatures features) {    Artif
         target.is_full_attention = layer >= 3 && (layer - 3) % 4 == 0;
         if (target.is_full_attention) {
             target.attention =
-                bind_attention(binder, prefix + "attention/", NumericFormat::FP8_E4M3FN_ROW_F32);
+                // A converted artifact stores the QSA projections in BF16 (they are built by
+                // concatenating q/k/v, which cannot be row-scaled per source). The generic BF16
+                // GEMM takes any runtime shape, so bind them as BF16 instead of FP8 row-scaled.
+                bind_attention(binder, prefix + "attention/", NumericFormat::BF16);
         } else {
             target.gdn = bind_gdn(binder, prefix + "gdn/");
         }
