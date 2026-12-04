@@ -716,3 +716,34 @@ NINFER_FLASH_NEXT_EXPERTS_HOST=1 \
 
 调试开关：`NINFER_DEBUG_SAMPLE=1`（各阶段 bad 计数）、`NINFER_DEBUG_KV=1`、
 `NINFER_FLASH_NEXT_HYPER_LEGACY=1`、`NINFER_FLASH_NEXT_QSA_PREFILL_MMA=0`。
+
+## 调试方法论（第 148–149 轮总结，强烈建议沿用）
+
+单 token 解码路径的排查反复受挫，原因是**探针位置靠猜**。已确认有效的方法是：
+
+```bash
+# 1) 关掉 ASLR，使返回地址可复现
+setarch $(uname -m) -R /tmp/build-qwen4/apps/ninfer ~/models/qwen4-self.ninfer \
+  --no-cuda-graph --prompt hi --max-new 2
+# 2) 在 hyper_connection.cpp::flash_next_hyper_mix 入口打印 __builtin_return_address(0)
+#    [mix-api] call=160 tokens=1 ... caller=0x555555a6e5b4
+# 3) 减去 PIE 基址（0x555555554000）后反查
+addr2line -e /tmp/build-qwen4/apps/ninfer -f -C 0x51a5b4
+# → flash_next_text_decode_core(...)
+```
+
+一次请求里 mixer 被调用约 160 次：前 ~157 次 `tokens=23`（prefill 分块），
+之后是 `tokens=1`（逐 token 解码），且来自两个不同调用点。**任何只打印一次的探针
+都只覆盖了 prefill 阶段**，这就是连续多轮"探针全绿但结果仍 NaN"的原因。
+
+### 下一步（精确定义）
+
+1. 在 `flash_next_text_decode_core` 内部、40 层循环**结束之后**立刻打印
+   `round_ws.hyper_hidden` 的 bad 计数（不经 `slice`），与 mixer 入口的
+   `[mixdbg] input` 对照：
+   - 若此处已 NaN → 循环最后一步（第 40 层的 PLE/inject）写入
+   - 若此处干净而 mixer 入口 NaN → `slice(1, tokens-1, 1)` 在 `tokens=1` 时越界
+2. 已知 `[decA-init]`（初值）与 `[A-out]`（第 0/1 层的 block_input/attention）
+   都是 bad=0，所以范围就在第 2..40 层或循环后那几行。
+3. 排除法：把 `kTextLayers` 临时改为 1（只跑一层），看 mixer 输入是否仍 NaN，
+   可迅速区分"某层写坏"与"循环后处理写坏"。
