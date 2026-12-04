@@ -747,3 +747,27 @@ addr2line -e /tmp/build-qwen4/apps/ninfer -f -C 0x51a5b4
    都是 bad=0，所以范围就在第 2..40 层或循环后那几行。
 3. 排除法：把 `kTextLayers` 临时改为 1（只跑一层），看 mixer 输入是否仍 NaN，
    可迅速区分"某层写坏"与"循环后处理写坏"。
+
+## 第 150 轮：分支状态与交接
+
+- 分支 `feat/qwen4-moe` 工作区**干净**，本地端口适配已入库（`7021983`），
+  可从干净检出构建。
+- 容器：`~/models/qwen4-self.ninfer`（1026 对象，36.3 GB，单文件）。
+- 构建：`/tmp/build-qwen4`（`-DNINFER_QWEN4_GEOMETRY`），`ninfer` 目标构建通过。
+- 服务：`qwen4.service` / `qwen.service` 均保持 **inactive**（未改动，llama.cpp 线可随时恢复）。
+
+### 结论
+
+prefill 全链路的 logits 是合法分布（248320/248320 有限）；
+**单 token 解码路径仍产出 NaN**，因此尚无可读 token，也无 tok/s 数据。
+
+### 唯一下一步
+
+`flash_next_text_decode_core` 里 `tokens=1` 那一遍的 40 层循环把
+`hyper_hidden` 写成了 NaN。已确认初值正常（`[decA-init]`），
+未确认循环内部（该路径的逐层探针尚未真正覆盖到 —— 注意一次请求里
+mixer 会被调用约 160 次，前 ~157 次是 `tokens=23`，
+只打印一次的探针只会覆盖 prefill）。
+
+按上文「调试方法论」一节的 `setarch -R` + `addr2line` 组合，
+把探针钉在正确的调用点上再逐层二分，是最短路径。
