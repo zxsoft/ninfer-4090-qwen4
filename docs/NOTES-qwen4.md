@@ -979,3 +979,36 @@ a_log / dt_bias / convolution 权重、张量形状。
 建议下一轮直接打印该路径使用的 workspace 分区地址与层号的对应关系，
 或对比层 37 与层 38 传入 `flash_next_gdn_decode` 的全部指针参数是否仅有
 权重不同。
+
+## 第 160 轮：结论与建议
+
+第 156–160 轮针对"decode 路径第 38 层（gdn_idx=29）输出 NaN"做了系统性排除，
+所有可外部观测的量都正常：
+
+| 检查项 | 结论 |
+|---|---|
+| `block_input`（该层输入） | 有限，±2.4~5.8 |
+| conv/ssm 状态内容 | bad=0 |
+| slot 指针 / 张量形状 | 与第 37 层完全一致 |
+| qkv_z / output / a_log / dt_bias / convolution | 产物中数值正常 |
+| GDN workspace 分配 | 全部由 geometry 派生 |
+
+同一层在 **prefill**（tokens=23）下完全正确，第 0–37 层在 decode 下也正确。
+
+### 给后续的两条路线
+
+**A. 继续深挖（诊断）**
+在 `flash_next_gdn_decode`（gdn.cpp:88）内部按阶段打点：
+conv → q/k/v 提取 → controls(g/beta) → 递推 → output 投影，
+与 prefill 的对应阶段逐项对比，定位第一处 NaN 出现的阶段。
+注意 `gdn.cpp` 中 `extract_bf16_columns(..., geometry::kQsaQkv, key)` 与
+`(..., 4096, value)` 的偏移关系值得作为第一个检查点
+（Qwen4 的 GDN q 宽度是 2'048，而 kQsaQkv=4'096）。
+
+**B. 绕过 decode 路径（更快达成目标）**
+用 prefill 分块逐 token 解码：prefill 已验证全 40 层数值正确，
+把每次生成改为"复用 prefill chunk、只追加 1 个 token"，
+即可产出可读文本并测得 tok/s（虽低于 decode 路径）。
+这在工程上等价于"无 KV 递推的朴素解码"，能先交付目标的可验收结果。
+
+建议优先 B，因为它不依赖继续解开这个奇葩 bug。
