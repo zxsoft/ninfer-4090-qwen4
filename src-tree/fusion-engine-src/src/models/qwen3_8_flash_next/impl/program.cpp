@@ -65,8 +65,12 @@ ProgramImpl::ProgramImpl(const LoadedModelData* model_data, FlashNextRuntimePlan
       lane_states_(plan_.config.max_concurrency),
       sampling_workspace_(std::max<std::size_t>(
           256,
+          // Size the sampler by the LOGITS row count (248'320), not by the public semantic token
+          // domain (248'077): the two differ by the reserved/special ids, and sizing by the smaller
+          // number left the sampler writing 243 rows past its workspace. The fault stayed latent
+          // until the next stream sync, which is why it surfaced inside the second decode round.
           ops::sampling_workspace_capacity_bytes(
-              248'077, 1, static_cast<std::int32_t>(plan_.config.max_concurrency)))),
+              248'320, 1, static_cast<std::int32_t>(plan_.config.max_concurrency)))),
       device_sampling_configs_(plan_.config.max_concurrency * sizeof(ops::SamplingConfig)),
       device_sampling_positions_(plan_.config.max_concurrency * sizeof(std::int32_t)),
       device_sampled_tokens_(plan_.config.max_concurrency * sizeof(std::int32_t)),
