@@ -28,6 +28,10 @@ __device__ unsigned long long flash_next_route_fused_arrivals = 0ULL;
 namespace {
 
 constexpr int kExperts = geometry::kExperts;
+// Qwen4Exp family: 32 lanes split the routed-expert scores evenly, so the per-lane window is
+// kExperts/32 (16 on Flash-Next's 512 experts, 8 on Qwen4's 256).
+constexpr int kScoresPerLane = kExperts / 32;
+static_assert(kExperts % 32 == 0, "the router splits expert scores over 32 lanes");
 constexpr int kTopK    = 10;
 constexpr int kHidden  = geometry::kHidden;
 
@@ -85,14 +89,14 @@ __global__ void route_kernel(const float* __restrict__ scores, std::int32_t* __r
     if (token >= tokens) { return; }
     const float* token_scores = scores + static_cast<std::int64_t>(token) * (kExperts + 1);
 
-    RankedValue local[16];
+    RankedValue local[kScoresPerLane];
 #pragma unroll
-    for (int item = 0; item < 16; ++item) {
+    for (int item = 0; item < kScoresPerLane; ++item) {
         const int id = lane + item * 32;
         local[item]  = {token_scores[id], id, lane};
     }
 #pragma unroll
-    for (int item = 1; item < 16; ++item) {
+    for (int item = 1; item < kScoresPerLane; ++item) {
         const RankedValue value = local[item];
         int position            = item;
         while (position > 0 && better(value, local[position - 1])) {
@@ -106,7 +110,7 @@ __global__ void route_kernel(const float* __restrict__ scores, std::int32_t* __r
 #pragma unroll
     for (int rank = 0; rank < kTopK; ++rank) {
         RankedValue candidate =
-            cursor < 16 ? local[cursor] : RankedValue{-CUDART_INF_F, INT_MAX, lane};
+            cursor < kScoresPerLane ? local[cursor] : RankedValue{-CUDART_INF_F, INT_MAX, lane};
         const RankedValue winner = warp_best(candidate);
         if (lane == 0) {
             ids[token * kTopK + rank] = winner.id;
@@ -200,12 +204,14 @@ constexpr int kStepsPerThread    = kHidden / kLegacyThreads;       // columns pe
 
 static_assert(kHidden % kLegacyThreads == 0, "legacy projection covers the row exactly");
 static_assert(kLegacyThreads == 8 * 32, "each lane owns 8 legacy threads (one 16-byte chunk)");
-static_assert(kFusedRowBlocks == 129, "64 CTAs of expert rows plus one CTA for the gate row");
+// 129 on Flash-Next (512 experts + 1 gate row, four rows a CTA) is a one-wave tuning claim for
+// a 128-SM card, not a correctness requirement; Qwen4 (256 experts) gives 65.
+static_assert(kFusedRowBlocks * kFusedRowsPerBlock >= kExperts + 1, "every row has a warp");
 static_assert(kFusedRowBlocks * kFusedRowsPerBlock >= kExperts + 1, "every row has a warp");
 static_assert(kFusedRowsPerBlock <= kFusedWarps, "projection rows fit the CTA");
 static_assert(kFusedMaxTokens <= kFusedWarps, "selection has one warp per token");
-static_assert(kTopK <= 16, "a lane's cursor never runs past its 16 sorted items");
-static_assert(kExperts == 16 * 32, "each lane sorts exactly 16 expert scores");
+static_assert(kTopK <= kScoresPerLane, "a lane's cursor never runs past its sorted items");
+static_assert(kExperts == kScoresPerLane * 32, "each lane sorts kScoresPerLane scores");
 
 // Score of one router row for one token, bit-identical to route_projection_kernel.
 //
