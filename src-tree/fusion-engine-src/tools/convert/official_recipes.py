@@ -69,6 +69,7 @@ def _dense_groupwise(model, recipe, vocabulary, gate_up=Q4, *, method=grouped_ab
             continue
         if name.endswith(("/gdn/a_log", "/gdn/dt_bias", "/gdn/a_b_projection",
                           "/gdn/query_key_value_z", "/gdn/output",
+                          "/attention/query_gate_key_value", "/attention/output",
                           "/attention/query_norm", "/attention/key_norm",
                           "/attention/indexer/query_key", "/attention/indexer/query_norm",
                           "/attention/indexer/key_norm")):
@@ -169,6 +170,7 @@ def qwen4_35b_a3b(model, recipe, sources):
         if not name.startswith("text/layers/") or not parameter.projection:
             continue
         if name.endswith(("/gdn/a_b_projection", "/gdn/query_key_value_z", "/gdn/output",
+                          "/attention/query_gate_key_value", "/attention/output",
                           "/attention/query_norm", "/attention/key_norm",
                           "/attention/indexer/query_key", "/attention/indexer/query_norm",
                           "/attention/indexer/key_norm")):
