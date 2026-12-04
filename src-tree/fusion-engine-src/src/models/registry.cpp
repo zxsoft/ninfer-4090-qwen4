@@ -18,6 +18,13 @@ Architecture resolve_architecture(std::string_view architecture, std::string_vie
     if (architecture == "Qwen4ExpForConditionalGeneration" && model_type == "qwen4_exp") {
         return Architecture::Qwen4Exp;
     }
+    // Qwen4-35B-A3B mainline (2026-12-04). Same GDN+QSA family as the preview but a different
+    // geometry: 40 layers (30 GDN + 10 QSA), hidden 2048, 256 experts top-8, moe_inter 512.
+    // Mapped onto Qwen4Exp so the artifact parses; the runtime config still needs parameterising.
+    if ((architecture == "Qwen4MoeForCausalLM" || architecture == "Qwen4MoeMTP") &&
+        (model_type == "qwen4_moe_text" || model_type == "qwen4_moe" || model_type == "qwen4_moe_mtp")) {
+        return Architecture::Qwen4Exp;
+    }
     throw std::invalid_argument("unsupported architecture/config pair " +
                                 std::string(architecture) + "/" + std::string(model_type));
 }

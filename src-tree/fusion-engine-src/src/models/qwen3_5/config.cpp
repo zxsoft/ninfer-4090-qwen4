@@ -63,7 +63,10 @@ AttentionConfig attention(const Json& value) {
 }
 
 RopeConfig rope(const Json& value, std::uint32_t head_dim) {
-    require_members(value, {"rope_theta", "partial_rotary_factor", "mrope_section"}, {},
+    // Qwen4-35B-A3B mainline also ships mrope_interleaved / rope_type; they do not change the
+    // rotation the engine applies, so they are accepted and ignored.
+    require_members(value, {"rope_theta", "partial_rotary_factor", "mrope_section"},
+                    {"mrope_interleaved", "rope_type"},
                     "text RoPE");
     RopeConfig out;
     out.rope_theta            = positive_float(value, "rope_theta");
@@ -107,7 +110,15 @@ TextConfig text(const Json& value, bool mtp) {
         {"num_attention_heads", "num_key_value_heads", "head_dim", "rope_parameters",
          "linear_num_key_heads", "linear_key_head_dim", "linear_num_value_heads",
          "linear_value_head_dim", "linear_conv_kernel_dim", "intermediate_size", "num_experts",
-         "num_experts_per_tok", "moe_intermediate_size", "shared_expert_intermediate_size"},
+         "num_experts_per_tok", "moe_intermediate_size", "shared_expert_intermediate_size",
+         // Qwen4-35B-A3B mainline (qwen4_moe_*): accepted so the artifact parses; the runtime
+         // config consumes them once the geometry is parameterised.
+         "attention_bias", "hidden_act", "output_gate_type", "mamba_ssm_dtype", "norm_topk_prob",
+         "hc_count", "hc_lowrank", "indexer_n_heads", "indexer_kv_heads", "indexer_head_dim",
+         "indexer_compress_ratio", "indexer_budget", "ple_embed_dim", "ngram_size",
+         "heads_per_ngram", "split_ngram_parts", "ple_conv_kernel_size", "ple_layer_ids",
+         "ple_conv_dilation", "ple_shard_shape", "eos_token_id", "image_token_id",
+         "video_token_id", "vision_start_token_id", "vision_end_token_id"},
         "text config");
     TextConfig out;
     out.architecture = resolve_architecture(
@@ -126,7 +137,9 @@ TextConfig text(const Json& value, bool mtp) {
         throw ArtifactError("layer_types must cover every text block");
     }
     for (const auto& layer : layers) {
-        if (layer == "full_attention") {
+        // Qwen4-35B-A3B mainline names its QSA layers "indexed_attention"; the preview calls the
+        // same mixer "full_attention". Both are the sparse-attention mixer.
+        if (layer == "full_attention" || layer == "indexed_attention") {
             out.layer_types.push_back(MixerKind::FullAttention);
             out.compact_layer_indices.push_back(out.full_attention_layers++);
         } else if (layer == "linear_attention") {

@@ -42,7 +42,11 @@ void validate_pipeline(const Json& root, const Json& model) {
     };
     // Omitted pipeline descriptions use the architecture's fixed tokenizer semantics.
     // An explicit description must agree with the implemented transformations.
-    if (root.contains("normalizer")) { require(type(root["normalizer"], "NFC"), "normalizer"); }
+    // A null normalizer is the documented "no normalization" form that the Qwen4 mainline
+    // tokenizer ships; only a present, non-null normalizer has to be NFC.
+    if (root.contains("normalizer") && !root["normalizer"].is_null()) {
+        require(type(root["normalizer"], "NFC"), "normalizer");
+    }
     if (root.contains("pre_tokenizer")) {
         const auto& pre = root["pre_tokenizer"];
         require(type(pre, "Sequence") && pre.contains("pretokenizers") &&
