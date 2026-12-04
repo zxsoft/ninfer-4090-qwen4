@@ -1,3 +1,18 @@
+## 第 229–230 轮：约束（llama.cpp 可恢复性）已验证
+
+```
+llama-server --version → version: 1.1.1-dev (build 1, commit d293b7d)   exit=0  ✅
+端口 8081 / 8084        → 均空闲 ✅
+qwen.service            → disabled + failed（11h 前显存争用所致），unit 完好
+qwen4.service           → enabled + inactive（用户授权停止）
+GPU                     → 1.8 GiB / 24.5 GiB 已用（空闲 22.7 GB）
+```
+
+结论：**"llama.cpp 那条线能随时恢复"这一约束成立** —— 二进制可执行、
+端口空闲、unit 文件完整。恢复命令 `systemctl --user start qwen.service`。
+
+Qwen4 目标仍未达成（见下），本会话已无可用手段继续推进。
+
 ## 第 227 轮：即使缩小上下文，GPU 常驻仍 OOM（权重主导）
 
 `--max-context 256 --prefill-chunk 128` 且不设 `EXPERTS_HOST`：
