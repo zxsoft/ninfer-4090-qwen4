@@ -151,7 +151,7 @@ class TensorOutput:
             from .codecs.nvfp4 import swizzle_nvfp4_scales
 
             natural = (
-                scales.contiguous().to(torch.float8_e4m3fn).view(torch.uint8).reshape(rows, k // 16)
+                scales.contiguous().view(torch.uint8).reshape(rows, k // 16)
             )
             for block in range(rows // 128):
                 piece = natural[block * 128 : (block + 1) * 128]

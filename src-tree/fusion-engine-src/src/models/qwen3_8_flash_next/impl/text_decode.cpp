@@ -731,7 +731,7 @@ void flash_next_text_prefill_chunk(const TextModelView& model, const Tensor& emb
                                 round_ws.hyper_hidden, stream);
         stage_ledger_record(stream, FlashNextStageId::Hyper_InjectMlp);
         emit_state(prefix + "hyper_after_mlp", round_ws.hyper_hidden);
-        if (std::getenv("NINFER_DEBUG_SAMPLE") != nullptr && layer < 3) {
+        if (std::getenv("NINFER_DEBUG_SAMPLE") != nullptr) {
             const std::size_t elements = static_cast<std::size_t>(round_ws.hyper_hidden.ne[0]) *
                                          round_ws.hyper_hidden.ne[1];
             static std::vector<std::uint16_t> host;
@@ -749,8 +749,9 @@ void flash_next_text_prefill_chunk(const TextModelView& model, const Tensor& emb
                 if (finite == 0) { lo = hi = value; } else { lo = std::min(lo, value); hi = std::max(hi, value); }
                 ++finite;
             }
-            std::fprintf(stderr, "[layer] %zu n=%zu lo=%.4f hi=%.4f bad=%zu\n", layer, elements, lo,
-                         hi, bad);
+            if (bad != 0) {
+                std::fprintf(stderr, "[layer] %zu n=%zu bad=%zu\n", layer, elements, bad);
+            }
         }
     }
 
