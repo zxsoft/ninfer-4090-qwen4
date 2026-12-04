@@ -399,6 +399,27 @@ void flash_next_text_decode_core(const TextModelView& model, const Tensor& embed
                                   stream, aliased_recurrent_scan);
         }
         emit_state(prefix + "attn_block_output", round_ws.block_output);
+        if (std::getenv("NINFER_DEBUG_SAMPLE") != nullptr && layer < 2) {
+            const auto rep = [&](const char* label, const Tensor& t) {
+                const std::size_t n = static_cast<std::size_t>(t.ne[0]) * t.ne[1];
+                std::vector<std::uint16_t> host(n);
+                cudaMemcpyAsync(host.data(), t.data, n * sizeof(std::uint16_t),
+                                cudaMemcpyDeviceToHost, stream);
+                cudaStreamSynchronize(stream);
+                std::size_t bad = 0; float lo = 0.0F, hi = 0.0F; std::size_t fin = 0;
+                for (std::size_t i = 0; i < n; ++i) {
+                    const std::uint32_t bits = static_cast<std::uint32_t>(host[i]) << 16U;
+                    float v = 0.0F; std::memcpy(&v, &bits, sizeof(v));
+                    if (!std::isfinite(v)) { ++bad; continue; }
+                    if (fin == 0) { lo = hi = v; } else { lo = std::min(lo, v); hi = std::max(hi, v); }
+                    ++fin;
+                }
+                std::fprintf(stderr, "[A-out] layer=%zu %s n=%zu lo=%.3f hi=%.3f bad=%zu\n", layer,
+                             label, n, lo, hi, bad);
+            };
+            rep("block_input", round_ws.block_input);
+            rep("attention", round_ws.block_output);
+        }
 
         // Attention hyper inject
         flash_next_hyper_inject(round_ws.block_output, round_ws.hyper_scratch.injection,
