@@ -14,6 +14,7 @@ from tools.artifact.formats import (
     Fp8RowFormat,
     GgufFormat,
     Nvfp4Format,
+    PackedU4Format,
     get_format,
 )
 from tools.artifact.schema import ACTIVATION_POLICIES, TensorSpec
@@ -72,6 +73,8 @@ def default_layout(format: str) -> str:
         return "block_scale_k16_m128x4_v1"
     if isinstance(kind, GgufFormat):
         return "gguf_blocks_v1"
+    if isinstance(kind, PackedU4Format):
+        return "packed_u4_g16_v1"
     return "row_split_k128_v1"
 
 
