@@ -193,6 +193,32 @@ void flash_next_gdn_decode(const Tensor& input, const GdnWeights& weights,
             std::fprintf(stderr, "[gdn-st] call=%d conv=%zu q=%zu k=%zu v=%zu out=%zu\n", gdn_call,
                          bad_of(scratch.conv_output), bad_of(scratch.query), bad_of(scratch.key),
                          bad_of(scratch.value), bad_of(output));
+            if (gdn_call == 30) {
+                const auto idx_of = [&](const char* label, const Tensor& t) {
+                    const std::size_t cols = static_cast<std::size_t>(t.ne[0]);
+                    const std::size_t n = cols * t.ne[1];
+                    std::vector<std::uint16_t> host(n);
+                    cudaMemcpyAsync(host.data(), t.data, n * sizeof(std::uint16_t),
+                                    cudaMemcpyDeviceToHost, stream);
+                    cudaStreamSynchronize(stream);
+                    std::fprintf(stderr, "[gdn-idx] %s ne0=%zu:", label, cols);
+                    int shown = 0;
+                    for (std::size_t i = 0; i < n && shown < 10; ++i) {
+                        const std::uint32_t bits = static_cast<std::uint32_t>(host[i]) << 16U;
+                        float v = 0.0F; std::memcpy(&v, &bits, sizeof(v));
+                        if (!std::isfinite(v)) {
+                            std::fprintf(stderr, " %zu", i);
+                            ++shown;
+                        }
+                    }
+                    std::fprintf(stderr, "\n");
+                };
+                idx_of("q", scratch.query);
+                idx_of("k", scratch.key);
+                idx_of("v", scratch.value);
+                idx_of("conv", scratch.conv_output);
+                idx_of("proj", scratch.projected);
+            }
         }
     }
     flash_next_gdn_output_gate_launch(scratch, weights.norm, stream);
