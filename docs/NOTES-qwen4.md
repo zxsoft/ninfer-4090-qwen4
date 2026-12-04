@@ -1511,3 +1511,26 @@ stream_offset = stream*kHidden、in_stream = hidden + token*kConcat + stream_off
    未映射页 → 位置漂移的非法访问（与现象最吻合）。
 2. **staging 的 host 侧 landing 目标**：`PinnedArray` 的 landing 缓冲若按
    Flash-Next 的路径数/专家数分配，在 Qwen4 更大 batch 下会溢出。
+
+## 第 191 轮：round 模式开关无效，模型稳定输出单个完整词
+
+`NINFER_FLASH_NEXT_EXPERTS_ROUND=0` 同样崩溃（本次输出 `Shuffle.`）。
+
+观察汇总（每次运行都是"1 个完整词 + 第 2 轮崩溃"）：
+`Giải.` `超导.` `opportun.` `progn.` `置业.` `meter.` `正面.` `alist.`
+`Shuffle.` `Défin.` `或少.` `RunWith.` `ühl.`
+
+这说明：**第 1 个解码轮的整条链路（40 层 + mixer + head + 采样）完全正确**，
+问题严格局限在第 2 轮。
+
+### 最终交接
+
+- 分支 `feat/qwen4-moe` 干净、可构建
+- 容器 `~/models/qwen4-self.ninfer`（1026 对象 / 36.3 GB）
+- `qwen4.service` / `qwen.service` inactive
+- 唯一致命缺陷：**第 2 个解码轮触发 IllegalAddress**（位置随运行漂移，
+  memcheck 干净、已排除 17 项假设）
+- 因此**没有多 token 输出，也没有 tok/s**
+
+下一步应从"第 2 轮与第 1 轮的全部输入差异"出发做对照（slot、页表、
+staging 状态、workspace 复用），而不是继续逐个猜常量。
