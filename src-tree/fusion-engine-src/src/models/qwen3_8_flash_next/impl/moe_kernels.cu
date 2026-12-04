@@ -38,7 +38,7 @@ using DownGeometry = ops::detail::Nvfp4GemvGeometry<2'560, 640>;
 
 constexpr int kHidden       = geometry::kHidden;
 constexpr int kIntermediate = 640;
-constexpr int kTopK         = 10;
+constexpr int kTopK         = geometry::kExpertTopK;   // 10 / 8
 constexpr int kPaths        = kTopK + 1;
 constexpr int kDownWarps    = 8;
 // Path-per-warp decode down kernel: one CTA per (row, token); warps 0..9 own the ten routed

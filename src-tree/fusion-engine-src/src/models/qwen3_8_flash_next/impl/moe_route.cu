@@ -32,7 +32,7 @@ constexpr int kExperts = geometry::kExperts;
 // kExperts/32 (16 on Flash-Next's 512 experts, 8 on Qwen4's 256).
 constexpr int kScoresPerLane = kExperts / 32;
 static_assert(kExperts % 32 == 0, "the router splits expert scores over 32 lanes");
-constexpr int kTopK    = 10;
+constexpr int kTopK         = geometry::kExpertTopK;   // 10 / 8
 constexpr int kHidden  = geometry::kHidden;
 
 constexpr unsigned kFullMask = 0xFFFF'FFFFU;

@@ -18,7 +18,7 @@ namespace ninfer::models::qwen3_8_flash_next::detail {
 namespace {
 
 constexpr int kExperts      = geometry::kExperts;
-constexpr int kTopK         = 10;
+constexpr int kTopK         = geometry::kExpertTopK;   // 10 / 8
 constexpr int kPaths        = 11;
 constexpr int kHidden       = geometry::kHidden;
 constexpr int kIntermediate = 640;
