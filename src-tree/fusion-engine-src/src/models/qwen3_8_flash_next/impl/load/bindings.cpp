@@ -392,12 +392,18 @@ ArtifactLoadPlan bind_artifact(Binder& binder, LoadFeatures features) {    Artif
     // FP8 at load: keep the BF16 payload in the file mapping (retain_mapped_tensor adds zero
     // device bytes) and let LoadedModelData quantize from the host span. Uploading it first would
     // leave the BF16 copy pinned in the artifact's bump arena, which has no per-object free.
+    // Qwen4 mainline containers ship no `text/token_embedding` object at all (their text component
+    // declares only final_hc and output_head). Fall back to the output head, which the newer
+    // exporter leaves as the only vocab-sized matrix; whether it is really tied is checked by
+    // looking at the generated text, not by assumption.
+    const char* embedding_name =
+        binder.find("text/token_embedding") == nullptr ? "text/output_head" : "text/token_embedding";
     plan.token_embedding =
         features.quantize_token_embedding_fp8
-            ? bind_mapped(binder, "text/token_embedding", NumericFormat::BF16, kBf16Layout,
-                          {248'320, 2'560})
-            : bind_device(binder, "text/token_embedding", NumericFormat::BF16, kBf16Layout,
-                          {248'320, 2'560});
+            ? bind_mapped(binder, embedding_name, NumericFormat::BF16, kBf16Layout,
+                          {248'320, geometry::kHidden})
+            : bind_device(binder, embedding_name, NumericFormat::BF16, kBf16Layout,
+                          {248'320, geometry::kHidden});
 
     for (std::size_t layer = 0; layer < plan.text_layers.size(); ++layer) {
         const std::string prefix = "text/layers/" + std::to_string(layer) + "/";
