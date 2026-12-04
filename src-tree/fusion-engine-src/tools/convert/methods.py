@@ -364,3 +364,22 @@ METHODS: dict[str, Method] = {
     "fp8_row_maxabs": fp8_row_maxabs,
     "import_encoded": import_encoded,
 }
+
+def nvfp4_maxabs(request: PrepareRequest) -> PreparedMethod:
+    """Quantise a matrix to NVFP4 (E2M1 codes, one E4M3 scale per 16 columns)."""
+    from .nvfp4_quant import quantize_nvfp4
+
+    if request.target.format != "nvfp4" or len(request.target.shape) < 2:
+        raise ValueError("nvfp4_maxabs requires an NVFP4 matrix target")
+    _preflight(request)
+    rows = prod(request.target.shape[:-1])
+    k = request.target.shape[-1]
+
+    def produce(output):
+        for begin in range(0, rows, request.rows_per_chunk):
+            end = min(rows, begin + request.rows_per_chunk)
+            values = request.values(begin * k, end * k).reshape(end - begin, k)
+            codes, scales, divisor = quantize_nvfp4(values)
+            output.write_codes(begin, codes, scales, divisor)
+
+    return request.job(produce=produce)

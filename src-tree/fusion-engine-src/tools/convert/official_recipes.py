@@ -2,7 +2,8 @@
 
 from __future__ import annotations
 
-from .methods import cast_direct, fp8_row_maxabs, grouped_absmax, grouped_mse, import_encoded
+from .methods import (cast_direct, fp8_row_maxabs, grouped_absmax, grouped_mse,
+                      import_encoded, nvfp4_maxabs)
 from .sources.compressed_tensors import compressed_matrix_source
 
 Q4 = "q4_g64_fp16"
@@ -179,6 +180,10 @@ def qwen4_35b_a3b(model, recipe, sources):
                 "/mlp/router", "/mlp/shared_score",
             )
         ):
+            continue
+        if name.endswith(("/mlp/experts/gate_up", "/mlp/experts/down")):
+            # The engine's expert banks only decode NVFP4 or ggml blocks.
+            recipe.assign(name, format="nvfp4", method=nvfp4_maxabs)
             continue
         if "/moe/experts/" in name or "/mlp/experts/" in name:
             format = Q4 if not name.endswith("/down") else Q6
