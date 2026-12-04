@@ -453,6 +453,13 @@ void flash_next_text_decode_core(const TextModelView& model, const Tensor& embed
                 state.qsa_attention_caches[qsa_idx], workspace, round_ws.block_output, stream);
         } else {
             const std::size_t gdn_idx = gdn_ordinal(layer);
+            if (std::getenv("NINFER_DEBUG_SAMPLE") != nullptr && layer >= 37) {
+                std::fprintf(stderr, "[gdn-dbg] layer=%zu gdn_idx=%zu src=%p dst=%p conv_ne=(%d,%d,%d)\n",
+                             layer, gdn_idx, source_slots.data, destination_slots.data,
+                             state.gdn_convolution_states[gdn_idx].ne[0],
+                             state.gdn_convolution_states[gdn_idx].ne[1],
+                             state.gdn_convolution_states[gdn_idx].ne[2]);
+            }
             flash_next_gdn_decode(round_ws.block_input, model.gdn[gdn_idx], source_slots,
                                   destination_slots, state.gdn_convolution_states[gdn_idx],
                                   state.gdn_ssm_states[gdn_idx], workspace, round_ws.block_output,
