@@ -1,3 +1,15 @@
+## 第 227 轮：即使缩小上下文，GPU 常驻仍 OOM（权重主导）
+
+`--max-context 256 --prefill-chunk 128` 且不设 `EXPERTS_HOST`：
+
+```
+flash_next plan device_bytes=23,770,191,360 (22.1 GiB)
+error: cudaMalloc failed: cudaErrorMemoryAllocation
+```
+
+`device_bytes` 由**权重**主导（891 个张量），与 KV/上下文无关。
+**本机 24 GB 无法让专家常驻 GPU**，host staging 是不可绕过的硬性前提。
+
 ## 第 226 轮：约束状态核查
 
 按目标约束"llama.cpp 那条线要能随时恢复"核查本机服务：
