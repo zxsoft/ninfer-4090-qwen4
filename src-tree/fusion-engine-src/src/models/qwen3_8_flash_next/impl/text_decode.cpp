@@ -521,6 +521,29 @@ void flash_next_text_prefill_chunk(const TextModelView& model, const Tensor& emb
 
     // 1. Repeat embedding into 4 hyperconnection streams
     repeat_embedding_to_hyper_streams(embedding, round_ws.hyper_hidden, stream);
+    if (std::getenv("NINFER_DEBUG_SAMPLE") != nullptr) {
+        const auto report = [&](const char* label, const Tensor& t) {
+            const std::size_t elements = static_cast<std::size_t>(t.ne[0]) * t.ne[1];
+            std::vector<std::uint16_t> host(elements);
+            CUDA_CHECK(cudaMemcpyAsync(host.data(), t.data, elements * sizeof(std::uint16_t),
+                                       cudaMemcpyDeviceToHost, stream));
+            CUDA_CHECK(cudaStreamSynchronize(stream));
+            std::size_t bad = 0, finite = 0;
+            float lo = 0.0F, hi = 0.0F;
+            for (std::size_t i = 0; i < elements; ++i) {
+                const std::uint32_t bits = static_cast<std::uint32_t>(host[i]) << 16U;
+                float value = 0.0F;
+                std::memcpy(&value, &bits, sizeof(value));
+                if (!std::isfinite(value)) { ++bad; continue; }
+                if (finite == 0) { lo = hi = value; } else { lo = std::min(lo, value); hi = std::max(hi, value); }
+                ++finite;
+            }
+            std::fprintf(stderr, "[dec2-init] %s n=%zu lo=%.4f hi=%.4f bad=%zu\n", label, elements,
+                         lo, hi, bad);
+        };
+        report("embedding", embedding);
+        report("hyper_hidden", round_ws.hyper_hidden);
+    }
     stage_ledger_record(stream, FlashNextStageId::Preamble_EmbeddingStaging);
     emit_state("hyper_init", round_ws.hyper_hidden);
 
@@ -624,6 +647,37 @@ void flash_next_text_prefill_chunk(const TextModelView& model, const Tensor& emb
 
     // 3. Final hyper mixer on last token only -> final_hidden [2560, 1]
     Tensor last_hidden = round_ws.hyper_hidden.slice(1, tokens - 1, 1);
+    if (std::getenv("NINFER_DEBUG_SAMPLE") != nullptr) {
+        std::vector<std::uint16_t> host(static_cast<std::size_t>(last_hidden.ne[0]) * last_hidden.ne[1]);
+        CUDA_CHECK(cudaMemcpyAsync(host.data(), last_hidden.data, host.size() * sizeof(std::uint16_t),
+                                   cudaMemcpyDeviceToHost, stream));
+        CUDA_CHECK(cudaStreamSynchronize(stream));
+        std::size_t bad = 0;
+        float lo = 0.0F, hi = 0.0F; std::size_t finite = 0;
+        for (std::size_t i = 0; i < host.size(); ++i) {
+            const std::uint32_t bits = static_cast<std::uint32_t>(host[i]) << 16U;
+            float value = 0.0F; std::memcpy(&value, &bits, sizeof(value));
+            if (!std::isfinite(value)) { ++bad; continue; }
+            if (finite == 0) { lo = hi = value; } else { lo = std::min(lo, value); hi = std::max(hi, value); }
+            ++finite;
+        }
+        std::fprintf(stderr, "[last-hidden] tokens=%d n=%zu lo=%.4f hi=%.4f bad=%zu\n", tokens,
+                     host.size(), lo, hi, bad);
+        // also report the whole buffer to see whether the loop or the slice is at fault
+        std::vector<std::uint16_t> full(static_cast<std::size_t>(round_ws.hyper_hidden.ne[0]) *
+                                        round_ws.hyper_hidden.ne[1]);
+        CUDA_CHECK(cudaMemcpyAsync(full.data(), round_ws.hyper_hidden.data,
+                                   full.size() * sizeof(std::uint16_t), cudaMemcpyDeviceToHost,
+                                   stream));
+        CUDA_CHECK(cudaStreamSynchronize(stream));
+        std::size_t full_bad = 0;
+        for (std::size_t i = 0; i < full.size(); ++i) {
+            const std::uint32_t bits = static_cast<std::uint32_t>(full[i]) << 16U;
+            float value = 0.0F; std::memcpy(&value, &bits, sizeof(value));
+            if (!std::isfinite(value)) { ++full_bad; }
+        }
+        std::fprintf(stderr, "[last-hidden] full n=%zu bad=%zu\n", full.size(), full_bad);
+    }
     // The speculative draft head consumes the pre-final-mixer 4-stream hidden of the last position.
     // round_ws lives in the scoped arena, so without this copy the first draft of every request
     // reads whatever the previous request (or the graph warm-up) left in round_tensors().
