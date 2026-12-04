@@ -1273,3 +1273,30 @@ compute-sanitizer --tool memcheck \
 比继续人工核对方程更快收敛。注意加上环境变量：
 `NINFER_FLASH_NEXT_DISABLE_MTP=1 NINFER_LINEAR_ROUTES=legacy
 NINFER_FLASH_NEXT_EXPERTS_HOST=1`。
+
+## 第 177 轮：host 侧尺寸核对结果——都"超配但安全"
+
+核对 `expert_staging.cpp` 中所有 kHidden / 2'560 的组合：
+
+- 分配（282–304 行）：`kCpuServeForwardCols * 2'560`（pinned 缓冲）
+- slab 计算（2585 行）：`kCpuServeForwardCols * 2'560`（与分配一致）
+- 写入量：`2'560 * tokens * sizeof(uint16_t)`（pinned 内，未溢出）
+
+即这些地方都是**按 Flash-Next 的 2560 超配**，布局与偏移彼此一致，
+所以安全。**没有发现 host 侧的越界写。**
+
+### 当前状态小结
+
+| 项 | 状态 |
+|---|---|
+| device 侧内存访问（memcheck） | 0 errors |
+| 故障位置 | 两次运行不同（普通 → staging:2190；blocking → gdn:139） |
+| 模型输出 | 每个 token 都是可读词（Giải/超导/opportun/progn/或少） |
+| 多轮解码 | 仍崩溃 |
+
+### 建议的后续排查
+
+1. `compute-sanitizer --tool racecheck`（针对 device 侧竞态）
+2. 或 `--tool initcheck`（读未初始化）
+3. 若仍无果，考虑临时把专家路径换成"全 GPU 常驻"（需要更大的显存或更小的
+   专家池配置），以排除 host staging 这一整块基础设施
