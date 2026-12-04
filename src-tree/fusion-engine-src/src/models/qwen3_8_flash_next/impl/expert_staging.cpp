@@ -735,7 +735,7 @@ constexpr std::int32_t kExpertsPerBank = geometry::kExperts;
 // only some of them makes the decide kernel write out of bounds"). kMaxLayerTables is the pool's
 // PHYSICAL capacity (49 allocations, 49 layer tables, the route log's dimension); this one is how
 // many of them share the global pool.
-constexpr std::int32_t kGlobalPoolLayers = 48;
+constexpr std::int32_t kGlobalPoolLayers = geometry::kTextLayers;
 
 // Resident-key planes for the global pool. A key is `layer * kExpertsPerBank + expert` because the
 // same expert id is a DIFFERENT weight in every layer: a global pool must not let layer 7's expert

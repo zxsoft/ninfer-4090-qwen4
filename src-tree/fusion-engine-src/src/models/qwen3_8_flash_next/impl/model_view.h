@@ -120,7 +120,7 @@ struct OptimizedProposalWeights {
 struct TextModelView {
     DeviceArena* weights_arena = nullptr;
     Weight token_embedding;
-    std::array<TextLayerWeights, 48> layers;
+    std::array<TextLayerWeights, geometry::kTextLayers> layers;
     std::array<AttentionWeights, kFullAttentionLayers> full_attention;
     std::array<GdnWeights, kGdnLayers> gdn;
     PleWeights ple;
