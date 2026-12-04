@@ -2,6 +2,7 @@
 
 #include "artifact/binder.h"
 #include "artifact/typed_binding.h"
+#include "models/qwen3_8_flash_next/impl/geometry.h"
 #include "models/qwen3_8_flash_next/impl/port/facade.h"
 #include "ninfer/types.h"
 #include "models/qwen3_5/frontend/frontend_resources.h"
@@ -14,7 +15,7 @@ namespace ninfer::models::qwen3_8_flash_next::detail {
 using ninfer::port::Binder;
 using namespace ninfer::portalias;
 
-inline constexpr std::size_t kTextLayers   = 48;
+inline constexpr std::size_t kTextLayers   = geometry::kTextLayers;   // 48 / 40
 inline constexpr std::size_t kPleShards    = 128;
 inline constexpr std::size_t kVisionLayers = 27;
 
