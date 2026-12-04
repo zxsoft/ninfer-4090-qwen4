@@ -1478,3 +1478,22 @@ stream_offset = stream*kHidden、in_stream = hidden + token*kConcat + stream_off
 两种运行模式的报错位置不同（conv 内核 / staging 同步），memcheck 干净。
 下一步仍是：对比第 1 轮与第 2 轮的 `source_slots` / `destination_slots` /
 `active_blocks` / `table_rows`，定位轮次边界的状态差异。
+
+## 第 189 轮：第 2 轮的 GDN 起始调用是干净的
+
+带 slot/stage 探针在 blocking 模式下运行，第 30/31 次 GDN 调用：
+
+```
+[gdn-slot] layer=38 src=1,0 dst=0,0
+[gdn-st] call=30 conv=0 q=0 k=0 v=0 out=0   ← 第 1 轮最后一层
+[gdn-st] call=31 conv=0 q=0 k=0 v=0 out=0   ← 第 2 轮第 0 层，全部干净
+```
+
+即第 2 轮的 GDN 起始阶段数据正常，崩溃发生在更后面（第 2 轮的后段层或
+其后的 expert staging 同步）。
+
+### 结论
+
+"第 2 轮一开始就崩" 的说法需要修正为"**第 2 轮的中后段**"。
+这与之前 memcheck 干净、位置漂移的现象一致 —— 是某个累积性的状态
+（KV 页表扩展、expert slot 复用、或 staging 环槽轮转）在跨轮时越界。
