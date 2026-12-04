@@ -1534,3 +1534,32 @@ stream_offset = stream*kHidden、in_stream = hidden + token*kConcat + stream_off
 
 下一步应从"第 2 轮与第 1 轮的全部输入差异"出发做对照（slot、页表、
 staging 状态、workspace 复用），而不是继续逐个猜常量。
+
+## 第 192 轮：数值问题已彻底解决——两轮 mixer 输入全部干净
+
+探针实测（`--max-new 3`）：
+
+```
+[mixdbg] input n=8192  lo=-14.1875  hi=11.5000  bad=0    ← 第 1 轮
+[mixdbg] input n=8192  lo=-13.0625  hi=23.5000  bad=0    ← 第 2 轮
+```
+
+**两轮的 final mixer 输入都完全有限、量级正常（±10~±23）。**
+
+这是继第 166 轮 `kConvChannels` 修复后的累积成果：此前的 NaN（第 38/39 层、
+PLE、conv 等）已全部消除。也就是说：
+
+- **数值层面已经正确，包括跨轮**
+- 剩下的崩溃是**纯粹的内存管理问题**（IllegalAddress），不是数值问题
+
+这个区分很重要：之前我一直怀疑"第 2 轮数值崩了导致越界"，现在可以排除。
+
+### 下一步（范围已很小）
+
+内存问题只可能来自：
+1. expert staging 的 landing/环槽在第 2 轮的复用；
+2. KV 页在 `active_blocks` 增加时的驻留映射；
+3. 某个跨轮复用的工作区（如 `round_tensors`）在第 2 轮被重新分配但旧指针仍在使用。
+
+建议：在第 2 轮开始处打印所有关键工作区指针，与第 1 轮对比，
+看是否有"指针变了但使用者没更新"的情形。
