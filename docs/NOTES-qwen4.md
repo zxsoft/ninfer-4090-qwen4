@@ -407,3 +407,38 @@ python3 -m tools.convert --help
 | 用容器里的 weight 对象 | 不行 | 那是已经量化过的，反解回 bf16 有损 |
 
 磁盘现有 210 GB 空闲，70 GB 源 + 33 GB 产物可共存，但要注意清理。
+
+## 2026-12-05（目标轮 11）：转换器在 Qwen4 上跑起来了，卡在分词器来源
+
+环境：`/tmp/conv-venv` 装了 torch 2.15.0+cu132 与 numpy。
+
+用「只有 config.json」的目录试跑：
+
+```
+python -m tools.convert --model /tmp/q4min --recipe qwen3_6_35b_a3b --components text --out /tmp/q4out.ninfer
+  → FileNotFoundError: /tmp/q4min/tokenizer.json
+```
+
+**这证明架构校验通过了**（`Qwen4MoeForCausalLM` 已被 `_TEXT_ARCHITECTURES` 接受，
+配置与维度解析到资源加载这一步才停）。
+
+### 新发现：Qwen4 的仓库没有 tokenizer.json
+
+```
+Qwen/Qwen4-35B-A3B 根目录：
+  tiktoken.model            4.83 MB   ← 分词器本体
+  tokenization_qwen4.py     0.01 MB
+  tokenizer_config.json     0.01 MB
+  （没有 tokenizer.json）
+```
+
+而容器里那份 `resource/text/tokenizer.json` 是 **13 MB**——是导出器从 `tiktoken.model`
+**生成**出来的 HF 格式。所以自产容器还需要一个 tiktoken → tokenizer.json 的转换步骤
+（或让转换器直接吃 tokenizer_config + tiktoken.model）。
+
+### 下轮
+
+1. 找到导出器里做这件事的代码（容器既然有 13MB 的 tokenizer.json，生成逻辑一定在某个
+   转换器/工具里，可能在 `tools/convert/resources.py` 或上游 GPT 包）
+2. 若没有，就用 `tokenizers` 库从 tiktoken.model 构造一个等价 tokenizer.json
+3. 源权重：需要 ~70 GB bf16 safetensors（磁盘 210 GB 空闲）
