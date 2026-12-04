@@ -1,3 +1,24 @@
+## 第 205 轮：racecheck 在本机不可用（显存不足）
+
+尝试用 `compute-sanitizer --tool racecheck` 定位第 2 轮崩溃，结果：
+
+```
+error: cudaMalloc failed: cudaErrorMemoryAllocation: out of memory
+========= RACECHECK SUMMARY: 0 hazards displayed (0 errors, 0 warnings)
+```
+
+racecheck 需要为每次内存访问建立阴影状态，在 24 GB 的 RTX 4090 上
+叠加 36 GB 容器所需的工作集后直接 OOM。**该手段在本机不可行。**
+
+（相对地，`memcheck` 能跑完是因为它只跟踪 1 字节粒度、开销更小。）
+
+### 因此剩下的可行手段只有两条
+
+1. **逐层指针/状态快照对比**：在第 2 轮的每一层入口打印关键缓冲指针、
+   `active_blocks`、`table_rows`、`source/destination_slots`，与第 1 轮对照；
+2. **二分 staging**：临时让某些层不做 host staging（或把 `kStagedExpertSlots`
+   调小到刚好不触发 landing），看崩溃是否消失，从而确认故障是否绑定 staging。
+
 # Qwen4-35B-A3B on ninfer —— 交接手册（2026-12-05，第 203 轮）
 
 ## 一句话状态
