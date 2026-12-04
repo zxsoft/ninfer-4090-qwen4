@@ -1,4 +1,6 @@
 #include "ops/linear/bf16/bf16_dispatch.h"
+#include <cstdlib>
+#include <cstdio>
 #include "ops/linear/bf16/bf16_shapes.h"
 #include "ops/linear/bf16/bf16_shapes_unified.h"
 #include "ops/linear/common/route_table.h"
@@ -44,6 +46,11 @@ Bf16Launch select_bf16_launch(std::int32_t n, std::int32_t k, std::int32_t t, Li
 
 void bf16_dispatch(const Tensor& x, const Weight& weight, Tensor& out, LinearPolicy policy,
                    cudaStream_t stream) {
+    if (std::getenv("NINFER_DEBUG_SAMPLE") != nullptr) {
+        std::fprintf(stderr, "[bf16-lin] x=(%d,%d) out=(%d,%d) w=(n=%d,k=%d) policy=%d\n", x.ne[0],
+                     x.ne[1], out.ne[0], out.ne[1], weight.n, weight.k,
+                     static_cast<int>(policy));
+    }
     select_bf16_launch(weight.n, weight.k, x.ne[1], policy)(x, weight, out, stream);
 }
 } // namespace ninfer::ops::detail
