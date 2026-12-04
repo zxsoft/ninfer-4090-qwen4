@@ -1,3 +1,18 @@
+## 第 216–217 轮：grid.y 正确、专家 PIN 无效；新假设是权重搬移
+
+- `conv_split_kernel` 的 `grid.y = projected.ne[1]`（batch=1 时走普通分支），
+  **与张量一致，grid 假设排除**；因此 `gdn_kernels.cu:139` 的错误来自
+  conv 之前的 `ops::linear(qkvz)` 或 `gdn_controls_launch`。
+- `NINFER_FLASH_NEXT_EXPERTS_PIN=1`（锁定专家内存）**无效**，仍崩溃。
+- 注意到每次运行都有 `flash_next_moved_split h2d_mib=772 disk_mib=24`
+  —— 权重在 host/device/disk 之间搬移。若某个 kernel 仍引用已被搬走的
+  mapped 权重区，就会 IllegalAddress，而 **memcheck 不检测 host-mapped 内存**，
+  这正好解释"memcheck 干净但必崩、位置漂移"。
+
+### 若后续验证该假设
+
+查 `flash_next_moved_split` 背后的搬移调度：第 2 轮开始时是否有搬出操作
+与第 1 轮尾部的 kernel 重叠；可尝试关闭权重搬移（若存在对应开关）后复测。
 ## 第 214–215 轮：staging 入参正常；blocking 模式把故障定位到 round 2 的 conv 内核
 
 1) staging 探针（第 2 轮第 0 层）：
