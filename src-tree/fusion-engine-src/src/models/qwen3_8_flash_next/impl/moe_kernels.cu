@@ -365,7 +365,11 @@ __device__ __forceinline__ float down_shared_path_value(
         const uint4 a = shared_act[phase * 32 + lane];
         accumulate_shared_uint4(w, a, shared_sum);
     }
-    if (lane < 16) {
+    // Flash-Next's intermediate width is 640 values = 80 uint4: two full-warp phases (64) plus a
+    // 16-lane tail. Qwen4's 512 values are exactly the 64 of the two phases, so the tail must not
+    // run -- it read 16 bytes past the end of the expert bank (seen as a memcheck OOB on the last
+    // row of the last block).
+    if (kIntermediate / 8 > 64 && lane < 16) {
         const uint4 w = shared_row[64 + lane];
         const uint4 a = shared_act[64 + lane];
         accumulate_shared_uint4(w, a, shared_sum);
