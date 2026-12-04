@@ -52,8 +52,11 @@ ParameterReference Binder::binding(std::string name, const Binding& binding, Sha
     for (const auto& part : binding.parts) {
         const auto& geometry = reader_.geometry(part.object);
         if (exact_format && geometry.format != *exact_format) {
-            throw ArtifactError(name +
-                                ": representation does not match its mathematical value type");
+            throw ArtifactError(name + ": representation does not match its mathematical value" +
+                                " type (artifact format id " +
+                                std::to_string(static_cast<int>(geometry.format)) +
+                                ", binding expects id " +
+                                std::to_string(static_cast<int>(*exact_format)) + ")");
         }
         if (residency == Residency::Device) {
             require_device(part.object);
