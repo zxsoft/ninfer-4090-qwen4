@@ -102,3 +102,34 @@ cd ~/ninfer-fusion-build
 export CUDA_HOME=~/miniforge3/envs/cuda13 PATH=$CUDA_HOME/bin:$PATH
 ninja
 ```
+
+## 2026-12-04 晚：卡在绑定阶段（关键发现）
+
+分词器打通后，报错推进到：
+
+```
+error: missing logical parameter text/final_norm
+```
+
+解析容器头部发现它的参数命名是**新一代 schema**（recipe `qwen4_35b_a3b_a16`、mapping `qwen4_moe_v1`）：
+
+```
+容器里有：text/final_hc/down, text/final_hc/up, text/output_head
+容器里没有：text/final_norm
+全部含 "norm" 的参数：0 个
+```
+
+我们引擎的 binder 是**旧一代**（Flash-Next 线），按 `text/final_norm` 之类的逻辑名去绑。
+所以这不是"改几个维度"能解决的，而是**参数 schema 代际差**。
+
+结论与建议：
+
+1. 该容器是给比我们这份源码更新的引擎导出的（作者本地线）。
+2. 要继续，只有两条路：
+   - 等上游把 `qwen4_moe` 主线合进开源仓（作者今天刚发容器，引擎大概率在路上）
+   - 用官方 safetensors + 作者/上游的转换器自己重导一个旧 schema 的容器（转换器不在本仓）
+3. 现阶段不值得继续硬推；`qwen4.service`（llama.cpp）已提供 142 tok/s 可用方案。
+
+分支保留：`feat/qwen4-moe`，3 个提交，全部是可以独立成立的修复
+（config 宽松解析、layer_type 别名、rope 成员、null normalizer、ignore_merges 分词）。
+其中 ignore_merges 那条对任何 Qwen4 主线模型都用得上。
