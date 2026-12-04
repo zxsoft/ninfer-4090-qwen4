@@ -299,6 +299,20 @@ GdnPlan bind_gdn(Binder& binder, const std::string& prefix) {
     };
 }
 
+// The container is authoritative for how a tensor is stored. Converted artifacts may encode a
+// given parameter in a different format or layout than the published one, so every binding that
+// can vary asks the descriptor first and only then falls back to the historical constant.
+std::pair<NumericFormat, StorageLayout> declared_format(Binder& binder, std::string_view name,
+                                                        NumericFormat format,
+                                                        StorageLayout layout) {
+    if (const auto* descriptor = binder.find(std::string(name))) {
+        if (const auto* tensor = std::get_if<port::TensorDescriptor>(descriptor)) {
+            return {tensor->format, tensor->layout};
+        }
+    }
+    return {format, layout};
+}
+
 AttentionPlan bind_attention(Binder& binder, const std::string& prefix,
                              NumericFormat projection_format, bool enabled = true) {
     const StorageLayout projection_layout =
@@ -308,6 +322,11 @@ AttentionPlan bind_attention(Binder& binder, const std::string& prefix,
         return bind_optional_device(binder, prefix + std::string(suffix), format, layout, shape,
                                     enabled);
     };
+    const auto declared_gate_up =
+        declared_format(binder, prefix + "query_gate_key_value", projection_format,
+                        projection_layout);
+    const auto declared_out =
+        declared_format(binder, prefix + "output", projection_format, projection_layout);
     return {
         .indexer_query_key =
             bind("indexer/query_key", NumericFormat::BF16, kBf16Layout,
@@ -320,10 +339,13 @@ AttentionPlan bind_attention(Binder& binder, const std::string& prefix,
                                    {geometry::kHeadDim}),
         .query_norm         = bind("query_norm", NumericFormat::BF16, kBf16Layout,
                                    {geometry::kHeadDim}),
+        // Take the projection's numeric representation from the container: a converted artifact
+        // stores it in whatever format its recipe chose, and the fused q+gate+k+v matrix has no
+        // single canonical encoding.
         .query_gate_key_value =
-            bind("query_gate_key_value", projection_format, projection_layout,
+            bind("query_gate_key_value", declared_gate_up.first, declared_gate_up.second,
                  {geometry::kQsaQkvFused, geometry::kHidden}),
-        .output = bind("output", projection_format, projection_layout,
+        .output = bind("output", declared_out.first, declared_out.second,
                        {geometry::kHidden, geometry::kQsaOut}),
     };
 }

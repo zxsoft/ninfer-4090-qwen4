@@ -55,7 +55,13 @@ inline constexpr int kQsaOut         = kQsaQkv;                   // output proj
 // (q_gate_order = all_query_heads_then_all_gate_heads), then the two KV heads.
 // Flash-Next: 2*6144 + 2*512 = 13312; Qwen4: 2*4096 + 2*512 = 9216.
 inline constexpr int kQsaQkvFused    = 2 * kQsaQkv + 2 * kQsaKvWidth;
-inline constexpr int kIndexerWidth   = kHidden / 4;               // 640 / 512
+// The indexer's query/key projection fuses query with key. Flash-Next stores 640 rows
+// (hidden/4); Qwen4 stores 640 too, but as hidden/4 + indexer head dim (512 + 128).
+#ifdef NINFER_QWEN4_GEOMETRY
+inline constexpr int kIndexerWidth   = kHidden / 4 + 128;               // 640 (512+128)
+#else
+inline constexpr int kIndexerWidth   = kHidden / 4;                     // 640
+#endif
 inline constexpr int kIndexerHeadDim = 128;                       // both instances
 inline constexpr int kHcLowRank     = kHidden / 8;             // 320 (2560/8) / 256 (2048/8)
 inline constexpr int kGdnKeyDim      = 128;                       // linear_key_head_dim
@@ -103,7 +109,7 @@ static_assert(kExpertGateUp == 1024);
 static_assert(kQsaQkv == 4096);
 static_assert(kQsaQkvFused == 9216);
 static_assert(kQsaOut == 4096);
-static_assert(kIndexerWidth == 512);
+static_assert(kIndexerWidth == 640);
 static_assert(kGdnInQkv == 8192);
 static_assert(kGdnZ == 4096);
 static_assert(kGdnQkvZ == 12288);

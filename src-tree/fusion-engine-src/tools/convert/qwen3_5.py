@@ -534,7 +534,31 @@ class _Builder:
     def group(self, *names):
         self.model.packing_groups.append(tuple(names))
 
+    def attention_fused(self, prefix, source_prefix, store, config):
+        """Qwen4 QSA: seven fused parameters, q+gate+k+v concatenated from three projections."""
+        h = config["hidden_size"]
+        d = config["head_dim"]
+        q = config["num_attention_heads"] * d
+        kv = config["num_key_value_heads"] * d
+        p = prefix + "attention/"
+        sp = source_prefix + "self_attn."
+        self.add(p + "query_gate_key_value", store, sp + "q_proj.weight", (2 * q + 2 * kv, h),
+                 inputs=(prefix + "mixer_input",),
+                 concat_names=[(sp + "q_proj.weight", 2 * q),
+                               (sp + "k_proj.weight", kv),
+                               (sp + "v_proj.weight", kv)])
+        self.add(p + "query_norm", store, sp + "q_norm.weight", (d,))
+        self.add(p + "key_norm", store, sp + "k_norm.weight", (d,))
+        self.add(p + "indexer/query_key", store, sp + "indexer.index_qk_proj.weight",
+                 (h // 4 + h // 16, h))
+        self.add(p + "indexer/query_norm", store, sp + "indexer.q_layernorm.weight", (h // 16,))
+        self.add(p + "indexer/key_norm", store, sp + "indexer.k_layernorm.weight", (h // 16,))
+        self.add(p + "output", store, sp + "o_proj.weight", (h, q),
+                 inputs=(prefix + "attention/gated_output",))
+
     def attention(self, prefix, source_prefix, store, config):
+        if getattr(self, "qwen4", False):
+            return self.attention_fused(prefix, source_prefix, store, config)
         h, d = config["hidden_size"], config["head_dim"]
         q, k = config["num_attention_heads"] * d, config["num_key_value_heads"] * d
         for role, gate in (("query", False), ("gate", True)):
