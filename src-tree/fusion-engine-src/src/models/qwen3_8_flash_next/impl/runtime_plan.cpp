@@ -270,6 +270,12 @@ flash_next_capacity_curve(const FlashNextRuntimeConfig& config) {
     const std::size_t stride_bytes = flash_next_physical_stride_bytes_per_group(config.kv_cache) /
         kFullAttentionLayers * (kFullAttentionLayers +
                                (config.speculative_draft_tokens > 0 ? 1ULL : 0ULL));
+    if (std::getenv("NINFER_DEBUG_KV") != nullptr) {
+        std::fprintf(stderr,
+                     "[curve] fixed=%zu bt=%zu rec=%zu rt=%zu ws=%zu graph=%zu stride=%zu min_groups=%u\n",
+                     fixed_base_bytes, block_tables_bytes, recurrent_state_bytes,
+                     round_tensors_bytes, workspace_bytes, graph_allowance, stride_bytes, min_groups);
+    }
     ninfer::runtime::SequenceCapacityCurve curve{};
     curve.main_page_tokens                     = kMainPageGroupTokens;
     curve.minimum_main_page_groups             = min_groups;
@@ -357,6 +363,13 @@ FlashNextRuntimePlan finalize_flash_next_runtime_plan(const FlashNextRuntimeConf
     plan.total_device_bytes = checked_add(
         checked_add(plan.attention_kv_bytes, plan.indexer_block_keys_bytes),
         checked_add(fixed_base_bytes, graph_allowance));
+    if (std::getenv("NINFER_DEBUG_KV") != nullptr) {
+        std::fprintf(stderr,
+                     "[plan] kv=%zu idx=%zu fixed=%zu graph=%zu total=%zu groups=%u qsa_pages=%u\n",
+                     plan.attention_kv_bytes, plan.indexer_block_keys_bytes, fixed_base_bytes,
+                     graph_allowance, plan.total_device_bytes, selected_main_page_groups,
+                     plan.attention_physical_pages);
+    }
     plan.capacity_curve = curve;
 
     if (config.vision_enabled) {

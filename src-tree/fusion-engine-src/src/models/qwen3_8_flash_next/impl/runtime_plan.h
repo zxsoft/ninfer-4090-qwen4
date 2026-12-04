@@ -1,6 +1,7 @@
 #pragma once
 
 #include "core/tensor.h"
+#include "models/qwen3_8_flash_next/impl/geometry.h"
 #include "ninfer/ops/sampling.h"
 #include "ninfer/types.h"
 #include "runtime/contract/types.h"
@@ -56,14 +57,17 @@ flash_next_floor_slots(std::uint32_t max_concurrency,
 // Per 256-token group strides across all 12 QSA layers
 // Attention K + V (BF16): 12 layers * 4 pages/group * (256 * 64 * 2 heads * 2 bytes * 2 K/V) = 6,291,456 bytes
 inline constexpr std::size_t kAttentionKvBytesPerGroupBf16 =
-    12ULL * 4ULL * (256ULL * 64ULL * 2ULL * 2ULL * 2ULL);
+    static_cast<std::size_t>(geometry::kQsaLayers) * 4ULL *
+    (256ULL * 64ULL * 2ULL * 2ULL * 2ULL);
 // Attention K + V (FP8): 12 layers * 4 pages/group * (256 * 64 * 2 heads * 1 byte * 2 K/V) = 3,145,728 bytes
 inline constexpr std::size_t kAttentionKvBytesPerGroupFp8 =
-    12ULL * 4ULL * (256ULL * 64ULL * 2ULL * 1ULL * 2ULL);
+    static_cast<std::size_t>(geometry::kQsaLayers) * 4ULL *
+    (256ULL * 64ULL * 2ULL * 1ULL * 2ULL);
 inline constexpr std::size_t kAttentionKvBytesPerGroup = kAttentionKvBytesPerGroupBf16;
 
 // Indexer block keys: 12 layers * 1 page/group * (128 * 64 * 2 bytes) = 196,608 bytes
-inline constexpr std::size_t kIndexerBlockKeysBytesPerGroup = 12ULL * (128ULL * 64ULL * 2ULL);
+inline constexpr std::size_t kIndexerBlockKeysBytesPerGroup =
+    static_cast<std::size_t>(geometry::kQsaLayers) * (128ULL * 64ULL * 2ULL);
 
 // Total physical stride per 256-token group: BF16 = 6,488,064 bytes; FP8 = 3,342,336 bytes
 inline constexpr std::size_t kPhysicalStrideBytesPerGroupBf16 =
@@ -91,15 +95,23 @@ flash_next_physical_stride_bytes_per_group(KvCacheStorage storage) {
 
 // Recurrent state bytes per state slot across all recurrent modules
 // GDN conv (36 layers): 36 * (10240 * 3 * 2) = 2,211,840 bytes
-inline constexpr std::size_t kGdnConvBytesPerSlot = 36ULL * (10'240ULL * 3ULL * 2ULL);
-// GDN SSM (36 layers): 36 * (128 * 128 * 48 * 4) = 113,246,208 bytes
-inline constexpr std::size_t kGdnSsmBytesPerSlot = 36ULL * (128ULL * 128ULL * 48ULL * 4ULL);
-// PLE conv (1 layer): 10240 * 9 * 2 = 184,320 bytes
-inline constexpr std::size_t kPleConvBytesPerSlot = 10'240ULL * 9ULL * 2ULL;
-// QSA raw keys (12 layers): 12 * (128 * 4 * 2) = 12,288 bytes
-inline constexpr std::size_t kQsaRawKeysBytesPerSlot = 12ULL * (128ULL * 4ULL * 2ULL);
-// QSA raw positions (12 layers): 12 * (3 * 4 * 4) = 576 bytes
-inline constexpr std::size_t kQsaRawPositionsBytesPerSlot = 12ULL * (3ULL * 4ULL * 4ULL);
+inline constexpr std::size_t kGdnConvBytesPerSlot =
+    static_cast<std::size_t>(geometry::kGdnLayers) *
+    (static_cast<std::size_t>(geometry::kGdnInQkv) * 3ULL * 2ULL);
+// GDN SSM: layers * (head_dim * head_dim * value_heads * 4)
+inline constexpr std::size_t kGdnSsmBytesPerSlot =
+    static_cast<std::size_t>(geometry::kGdnLayers) *
+    (static_cast<std::size_t>(geometry::kGdnHeadDim) *
+     static_cast<std::size_t>(geometry::kGdnHeadDim) *
+     static_cast<std::size_t>(geometry::kGdnValueHeads) * 4ULL);
+// PLE conv (1 layer)
+inline constexpr std::size_t kPleConvBytesPerSlot =
+    static_cast<std::size_t>(geometry::kConcat) * 9ULL * 2ULL;
+// QSA raw keys / positions: kQsaLayers entries each
+inline constexpr std::size_t kQsaRawKeysBytesPerSlot =
+    static_cast<std::size_t>(geometry::kQsaLayers) * (128ULL * 4ULL * 2ULL);
+inline constexpr std::size_t kQsaRawPositionsBytesPerSlot =
+    static_cast<std::size_t>(geometry::kQsaLayers) * (3ULL * 4ULL * 4ULL);
 // Total recurrent state per slot = 115,655,232 bytes (at default FP32 GDN state)
 inline constexpr std::size_t kRecurrentStateBytesPerSlot =
     kGdnConvBytesPerSlot + kGdnSsmBytesPerSlot + kPleConvBytesPerSlot + kQsaRawKeysBytesPerSlot +
