@@ -1563,3 +1563,21 @@ PLE、conv 等）已全部消除。也就是说：
 
 建议：在第 2 轮开始处打印所有关键工作区指针，与第 1 轮对比，
 看是否有"指针变了但使用者没更新"的情形。
+
+## 第 193–194 轮：确定性复现，串行化手段均无效
+
+- 连续两次运行都是"1 个 token + 崩溃"，**确定性复现**（非随机竞态）
+- `CUDA_DEVICE_MAX_CONNECTIONS=1`（强制单连接）→ 仍然崩溃
+- `CUDA_LAUNCH_BLOCKING=1` → 崩在 conv 内核（位置不同）
+- `compute-sanitizer --tool memcheck` → **0 errors 且完整跑完**
+
+即：只有在 sanitizer 的插桩下才能跑通，其余任何串行化手段都无效。
+这排除了"简单的跨流同步缺失"，更像是某处**只在特定执行序列下才写坏内存**。
+
+### 状态定格（第 194 轮）
+
+分支干净、容器完整、服务 inactive、数值正确、单 token 出字、
+memcheck 干净；**第 2 个解码轮必然 IllegalAddress**；无 tok/s。
+
+建议后续依据 `docs/NOTES-qwen4.md` 第 192 轮的三个方向继续，
+或用 `--tool racecheck`（需较长时间）。
