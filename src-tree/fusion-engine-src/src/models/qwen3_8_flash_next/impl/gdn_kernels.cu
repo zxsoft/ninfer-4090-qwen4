@@ -1,6 +1,7 @@
 ﻿#include "models/qwen3_8_flash_next/impl/gdn_kernels.h"
 
 #include "core/device.h"
+#include "models/qwen3_8_flash_next/impl/geometry.h"
 #include "ops/common/math.cuh"
 #include "ops/common/warp.cuh"
 
@@ -14,7 +15,10 @@ namespace {
 
 constexpr int kQkRows       = 2'048;
 constexpr int kValueRows    = 6'144;
-constexpr int kConvChannels = 10'240;
+// Channels of the fused q|k|v conv input. This was pinned to Flash-Next's 10'240, so on Qwen4
+// (8'192) the conv kernel ran 2'048 channels past every buffer and left scattered NaNs in the
+// query/key/value planes it also fills.
+constexpr int kConvChannels = geometry::kConcat;
 constexpr int kProjected    = 16'384;
 
 __global__ void conv_split_kernel(
