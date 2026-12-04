@@ -175,3 +175,59 @@ error: missing logical parameter text/final_norm
 - `identity.model_id` 不是 `qwen3.8-flash-next`，所以 `model_instance.cpp` 落到了 Qwen3.5 分支
   （`assemble_fusion`），这是最初报 `text/final_norm` 的直接原因。
 - 即使把 model_id 改成 Flash-Next，也会在 binder 的形状/命名上失败（上表）。
+
+## 自产容器可行性：HF 权重 → 本地 binder 的完整映射（已验证）
+
+从 `Qwen/Qwen4-35B-A3B` 的 `model.safetensors.index.json`（1466 个张量）核对，
+原始权重的命名与我们 Flash-Next 线 binder 想要的**几乎一一对应**：
+
+| HF 权重 | 本地 binder 逻辑名 | 备注 |
+|---|---|---|
+| `model.language_model.embed_tokens.weight` | `text/token_embedding` | 容器里没有，但 HF 有 |
+| `model.language_model.hyper_connection_mixer.hc_norm.weight` | `text/hyper_connection/norm` | **三件套的 norm 在！** |
+| `...hyper_connection_mixer.input_mix_weight_down.weight` | `text/hyper_connection/input_mix/down` | |
+| `...hyper_connection_mixer.input_mix_weight_up.weight` | `text/hyper_connection/input_mix/up` | |
+| `lm_head.weight` | `text/output_head` | |
+| `mtp.hyper_connection_mixer.*` | `mtp/hyper_connection/*` | MTP 同构 |
+| `mtp.pre_fc_norm_embedding/hidden` | `mtp/embedding_norm` / `mtp/hidden_norm` | |
+| `mtp.fc_embedding/fc_hidden` | `mtp/embedding_projection` / `mtp/hidden_projection` | |
+
+层内（GDN 层，如 layer 0）：
+
+| HF | binder |
+|---|---|
+| `linear_attn.in_proj_qkv.weight` | `gdn/...`（融合 qkv） |
+| `linear_attn.in_proj_z / in_proj_a / in_proj_b` | `gdn/z` / `gdn/a_projection` / `gdn/b_projection` |
+| `linear_attn.out_proj.weight` | `gdn/output` |
+| `linear_attn.conv1d / A_log / dt_bias / norm` | GDN 内部状态 |
+| `mlp.gate.weight` | `moe/router` |
+| `mlp.experts.{gate_up_proj,down_proj}` | `moe/experts/{gate,up,down}` |
+| `mlp.shared_expert.{gate,up,down}_proj` | `moe/shared/{gate,up,down}` |
+| `mlp.shared_expert_gate.weight` | `moe/shared_score` |
+| `attn_hyper_connection.{hc_norm,input_mix_weight_down,input_mix_weight_up,block_inject_weight}` | `attention_hc/{norm,down,up,inject}` |
+| `mlp_hyper_connection.*` | `moe_hc/*` |
+
+层内（QSA 层，如 layer 3）：
+
+| HF | binder |
+|---|---|
+| `self_attn.{q_proj,k_proj,v_proj,o_proj}` | `attention/{query,key,value,output}` |
+| `self_attn.q_norm / k_norm` | `attention/{q_norm,k_norm}` |
+| `self_attn.indexer.index_qk_proj` | `attention/index_{query,key}`（拆开） |
+| `self_attn.indexer.q_layernorm / k_layernorm` | indexer 内部 |
+
+**结论：自产容器可行。** 映射关系清楚，不需要逆向容器的 schema。
+
+## 剩余工作量（按依赖）
+
+- [ ] **A. 几何参数化**：`bindings.cpp` 的形状表现在是字面量
+      （`{512,1280,2560}`、`{512,2560,640}`、`kTextLayers=48`），改成从 config 读。
+      这是唯一挡在"自产容器"前面的硬骨头。
+- [ ] **B. 执行层常量**：`kHidden=2560` 等出现在 CUDA kernel 里
+      （`hyper_connection_kernels.cu`、`cpu_expert_nvfp4.h`），要参数化或模板化。
+- [ ] **C. 写 recipe**：`tools/convert/official_recipes.py` 加 `qwen4_35b_a3b`，
+      按上表把 HF 张量写到 binder 名；参考 `qwen3_6_35b_a3b_nvfp4`（同为 35B/A3B MoE）。
+- [ ] **D. 跑通并测速**。
+
+注：Qwen4 的 QSA 层是 `self_attn`（q/k/v/o 分开），而 Flash-Next binder 用融合的 `attention/qkv`。
+recipe 里需要做融合（拼接 q/k/v），或给 binder 加拆分形式——前者更简单，转换器本来就做这类重排。
