@@ -1581,3 +1581,18 @@ memcheck 干净；**第 2 个解码轮必然 IllegalAddress**；无 tok/s。
 
 建议后续依据 `docs/NOTES-qwen4.md` 第 192 轮的三个方向继续，
 或用 `--tool racecheck`（需较长时间）。
+
+## 第 195–197 轮：KV 容量与 CLI 参数试验
+
+- summary 里 `KV capacity headroom 0 B` 曾让人怀疑 KV 预算吃紧；
+  改用 `--max-context 256 --prefill-chunk 128` 后**仍然崩溃**（输出 `undy.`），
+  因此与 KV 容量无关。
+- `CUDA_DEVICE_MAX_CONNECTIONS=1`、`NINFER_FLASH_NEXT_EXPERTS_SLOTS=128`、
+  `NINFER_FLASH_NEXT_EXPERTS_ROUND=0`、`NINFER_FLASH_NEXT_EXPERTS_VERIFY=1`
+  均无效。
+- GDN 的 workspace 每次调用从 arena 重新分配（gdn.cpp:140），不存在跨轮悬垂。
+
+### 结论
+
+第 2 个解码轮的 `IllegalAddress` 依旧未定位。所有"配置层面"的手段都无效，
+说明必须从代码层面（racecheck 或指针对比）继续。
