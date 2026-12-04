@@ -364,6 +364,27 @@ void flash_next_text_decode_core(const TextModelView& model, const Tensor& embed
         }
         flash_next_hyper_prepare(round_ws.hyper_hidden, model.layers[layer].attention_hyper,
                                  round_ws.hyper_scratch, round_ws.block_input, stream);
+        if (std::getenv("NINFER_DEBUG_SAMPLE") != nullptr && layer < 2) {
+            const auto rep = [&](const char* label, const Tensor& t) {
+                const std::size_t n = static_cast<std::size_t>(t.ne[0]) * t.ne[1];
+                std::vector<std::uint16_t> host(n);
+                cudaMemcpyAsync(host.data(), t.data, n * sizeof(std::uint16_t),
+                                cudaMemcpyDeviceToHost, stream);
+                cudaStreamSynchronize(stream);
+                std::size_t bad = 0; float lo = 0.0F, hi = 0.0F; std::size_t fin = 0;
+                for (std::size_t i = 0; i < n; ++i) {
+                    const std::uint32_t bits = static_cast<std::uint32_t>(host[i]) << 16U;
+                    float v = 0.0F; std::memcpy(&v, &bits, sizeof(v));
+                    if (!std::isfinite(v)) { ++bad; continue; }
+                    if (fin == 0) { lo = hi = v; } else { lo = std::min(lo, v); hi = std::max(hi, v); }
+                    ++fin;
+                }
+                std::fprintf(stderr, "[A-prep] layer=%zu %s n=%zu lo=%.3f hi=%.3f bad=%zu\n", layer,
+                             label, n, lo, hi, bad);
+            };
+            rep("block_input", round_ws.block_input);
+            rep("prep_hyper", round_ws.hyper_hidden);
+        }
         emit_state(prefix + "attn_block_input", round_ws.block_input);
 
         // Execute QSA or GDN attention
