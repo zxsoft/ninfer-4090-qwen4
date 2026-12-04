@@ -143,17 +143,27 @@ class TensorOutput:
                 raise ValueError(f"{obj.id}: NVFP4 bank output needs a weight divisor")
             self.write_bytes(row_begin * (k // 2),
                              codes.contiguous().view(torch.uint8).reshape(rows, k // 2).numpy().tobytes())
-            # TODO(qwen4): the bank's scale plane is stored swizzled (m128x4) exactly like the
-            # rank-two layout, and the rank-two writer gets that from encode_nvfp4. Writing natural
-            # order here makes the engine read scales from the wrong slot, which shows up as MoE
-            # outputs roughly 1e7 times too large. The swizzle cannot be applied per row chunk
-            # because the writer tracks byte coverage per range; it has to be done for the whole
-            # plane at once.
-            scale_block = scales.contiguous().to(torch.float8_e4m3fn).view(torch.uint8)
-            self.write_bytes(
-                g.scale_plane_offset + row_begin * (k // 16),
-                scale_block.reshape(rows, k // 16).numpy().tobytes(),
+            # The bank's scale plane is stored swizzled (m128x4), exactly like the rank-two layout.
+            # Writing natural order makes the engine read scales from the wrong slot, which shows up
+            # as MoE outputs ~1e7 times too large. The swizzle permutes inside 128-row blocks, so a
+            # chunk that is a multiple of 128 rows can be swizzled block by block and still land in
+            # the plane's global order.
+            from .codecs.nvfp4 import swizzle_nvfp4_scales
+
+            if rows % 128 != 0 or row_begin % 128 != 0:
+                raise ValueError(f"{obj.id}: NVFP4 bank scales need whole 128-row blocks")
+            natural = (
+                scales.contiguous()
+                .to(torch.float8_e4m3fn)
+                .view(torch.uint8)
+                .reshape(rows, k // 16)
             )
+            for block in range(rows // 128):
+                piece = natural[block * 128 : (block + 1) * 128]
+                swizzled = swizzle_nvfp4_scales(piece, (128, k)).numpy().tobytes()
+                self.write_bytes(
+                    g.scale_plane_offset + (row_begin + block * 128) * (k // 16), swizzled
+                )
         elif isinstance(self.format, PackedU4Format):
             # PLE shard: a code plane (two 4-bit codes per byte) followed by a 256-aligned plane of
             # binary16 scales, one per 16-column group. Mirrors QuantLayout::PackedU4G16.
