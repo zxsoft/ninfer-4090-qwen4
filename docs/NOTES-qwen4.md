@@ -1,0 +1,104 @@
+# Qwen4-35B-A3B 移植笔记（分支 feat/qwen4-moe）
+
+目标：让本机 ninfer（4090）跑起 `neroued/Qwen4-35B-A3B-NInfer` 容器，
+并最终接上 `RadixArk/Qwen4-35B-A3B-Dflash2`（DFlash2 投机，理论上 300+ tok/s）。
+
+## 现状（2026-12-04）
+
+容器：`~/models/Qwen4-35B-NInfer/qwen4_35b_a3b.ninfer`（33.78 GB，含 MTP 头）
+
+**容器几何（从产物头部 JSON 解析）**
+
+```
+hidden_size                  2048
+num_hidden_layers            40   (30 linear_attention + 10 indexed_attention)
+num_experts                  256, top-8
+moe_intermediate_size        512
+shared_expert_intermediate_size 512
+num_attention_heads 16 / num_key_value_heads 2 / head_dim 256
+hc_count 4 / hc_lowrank 256
+ple_embed_dim 2048 / ngram_size 3 / heads_per_ngram 8
+vision: 27 层, hidden 1152
+MTP: proposal/head 存在
+```
+
+**引擎当前期望（写死）**：48 层 / hidden 2560 / 512 专家 / moe_inter 640
+
+## 已完成的改动（commit dd35346）
+
+| 文件 | 改动 | 效果 |
+|---|---|---|
+| `src/models/registry.cpp` | `Qwen4MoeForCausalLM` + `qwen4_moe_*` → `Qwen4Exp` | 产物不再被当成 Qwen3.5 |
+| `src/models/qwen3_5/config.cpp` | 放开 24 个 Qwen4 特有字段 | text config 能解析 |
+| `src/models/qwen3_5/config.cpp` | `indexed_attention` 视同 `full_attention` | layer_types 通过 |
+| `src/models/qwen3_5/config.cpp` | rope 接受 `mrope_interleaved` / `rope_type` | rope 通过 |
+| `frontend/tokenizer.cpp` | normalizer 允许 `null` | 分词器装配通过 |
+
+推进轨迹：
+
+```
+起点: Qwen3.5 config: text config: unknown member attention_bias
+现在: tokenizer.json model.ignore_merges is not supported
+```
+
+## 剩余工作
+
+### 1. 分词器 `ignore_merges`（约半天）
+
+Qwen4 的分词器声明 `ignore_merges: true`：不走合并规则，而是在词表上做**最长前缀匹配**。
+
+引擎 `tokenizer.cpp:76` 直接拒绝这种模式。需要新增一条编码路径：
+
+- 预计算词表最长 token 长度
+- 对每个 pre-token，从最长到最短尝试 `token_to_id.find()`
+- 找不到就回退到单字节符号
+
+注意词表键是**字节级编码后**的字符串（如空格 → `Ġ`），子串要先做同样的映射再查表。
+
+### 2. 几何参数化（2–4 天，主要工作量）
+
+95 个文件、32k 行，硬编码数字分布：
+
+```
+2560  59 次   (hidden，出现在 CPU/GPU kernel)
+ 512 146 次   (专家数 或 moe_inter，语义不同要区分)
+ 640  85 次   (moe_inter 的 down 输出)
+1280  63 次   (gate_up 的行数 = 2*moe_inter)
+  48  83 次   (层数)
+```
+
+两条路：
+
+- **A. 参数化**：把 `kHidden`/`kTextLayers`/`kExperts` 改成运行期参数（kernel 参数或模板）。
+  干净，但 kernel 里还有 `smem` 大小、warp 布局等隐含假设，风险高。
+- **B. 复制实例**：`qwen3_8_flash_next` → `qwen4_moe`，按语义逐个替换常量。
+  机械但可控；风险是 512/640 这类多义数字容易改错。
+
+建议先做 B 走通，再考虑 A。
+
+### 3. bindings / planner（约 1 天）
+
+- `impl/load/bindings.cpp` 的形状表：`{512,1280,2560}`、`{512,2560,640}` 等
+- `kTextLayers`、QSA 层的 `is_full_attention` 判据（`layer>=3 && (layer-3)%4==0` 在 40 层下正好给 10 层，规则可复用）
+- runtime plan 的 KV/状态字节数
+
+### 4. DFlash2（几何通了之后）
+
+- 下载 `RadixArk/Qwen4-35B-A3B-Dflash2`
+- 用 `dflash2_pack.py` 打包
+- 引擎已有 `DFlashProposal` / `DecodeDFlashRound` 基础设施
+
+## 参考
+
+- 上游引擎：https://github.com/Neroued/ninfer（作者同时发布了该容器）
+  截至 commit 22c225b，README 只列 `Qwen3.8-Flash-Next | Qwen4Exp`，**尚无 qwen4_moe**
+- 容器：https://huggingface.co/neroued/Qwen4-35B-A3B-NInfer
+- 本机可用替代：llama.cpp + UD-IQ4_XS，128K 上下文 142 tok/s，已注册为 `qwen4.service`
+
+## 构建
+
+```bash
+cd ~/ninfer-fusion-build
+export CUDA_HOME=~/miniforge3/envs/cuda13 PATH=$CUDA_HOME/bin:$PATH
+ninja
+```
