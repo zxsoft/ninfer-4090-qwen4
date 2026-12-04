@@ -23,7 +23,10 @@ FlashNextHyperWorkspace allocate_flash_next_hyper_workspace(Arena& arena, std::i
     // The prefill up-projection is a Tensor-Core MMA whose tile is 64 columns wide; a token count
     // that is not a multiple of 64 makes the last tile store past the buffer and corrupt whatever
     // follows it in the arena (observed as a NaN block_input column). Round the plane width up.
-    const std::int32_t padded_tokens = ((tokens + 63) / 64) * 64;
+    // Only the prefill up-projection (a 64-column MMA tile) needs the padded width; single-token
+    // decode must keep the exact width, otherwise kernels launched with tokens==1 read the
+    // untouched columns and initcheck flags them as uninitialised.
+    const std::int32_t padded_tokens = tokens > 8 ? ((tokens + 63) / 64) * 64 : tokens;
     (void)tokens;
     return {
         .normalized = arena.alloc(DType::BF16, {geometry::kConcat, padded_tokens}, 256),
