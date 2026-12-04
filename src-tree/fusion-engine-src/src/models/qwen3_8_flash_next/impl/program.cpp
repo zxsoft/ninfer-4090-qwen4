@@ -56,7 +56,11 @@ ProgramImpl::ProgramImpl(const LoadedModelData* model_data, FlashNextRuntimePlan
       vision_override_(std::move(vision_override)),
       plan_(std::move(plan_in)), device_(dev), allocation_(plan_),
       executor_(model_data_ != nullptr ? model_data_->text : text_override_,
-                model_data_ != nullptr ? kPleIndexMetadata : ple_override,
+                // A converted artifact ships its own PLE n-gram metadata (row offsets and vocab
+                // sizes over a table whose row count matches that container). Using the compiled-in
+                // Flash-Next constants here indexes past the end of such a table, which shows up as
+                // garbage PLE embeddings and a NaN decode path.
+                model_data_ != nullptr ? model_data_->text.ple.index_metadata : ple_override,
                 device_, allocation_),
       lane_states_(plan_.config.max_concurrency),
       sampling_workspace_(std::max<std::size_t>(
