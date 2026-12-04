@@ -572,6 +572,23 @@ void flash_next_text_decode_core(const TextModelView& model, const Tensor& embed
     flash_next_hyper_mix(round_ws.hyper_hidden, model.final_mixer, round_ws.hyper_scratch,
                          final_hidden, stream);
     emit_state("final_hidden", final_hidden);
+    if (std::getenv("NINFER_DEBUG_SAMPLE") != nullptr) {
+        const std::size_t n = static_cast<std::size_t>(final_hidden.ne[0]) * final_hidden.ne[1];
+        std::vector<std::uint16_t> host(n);
+        cudaMemcpyAsync(host.data(), final_hidden.data, n * sizeof(std::uint16_t),
+                        cudaMemcpyDeviceToHost, stream);
+        cudaStreamSynchronize(stream);
+        std::size_t bad = 0; float lo = 0.0F, hi = 0.0F; std::size_t fin = 0;
+        for (std::size_t i = 0; i < n; ++i) {
+            const std::uint32_t bits = static_cast<std::uint32_t>(host[i]) << 16U;
+            float v = 0.0F; std::memcpy(&v, &bits, sizeof(v));
+            if (!std::isfinite(v)) { ++bad; continue; }
+            if (fin == 0) { lo = hi = v; } else { lo = std::min(lo, v); hi = std::max(hi, v); }
+            ++fin;
+        }
+        std::fprintf(stderr, "[final-hidden] ne=(%d,%d) bad=%zu lo=%.4f hi=%.4f\n",
+                     final_hidden.ne[0], final_hidden.ne[1], bad, lo, hi);
+    }
 
     if (out_hyper_hidden != nullptr && out_hyper_hidden->data != nullptr) {
         // Width is the four hyper streams (kConcat); the literal here was Flash-Next's 10'240, so on
@@ -1016,6 +1033,27 @@ void flash_next_text_prefill_chunk(const TextModelView& model, const Tensor& emb
                      model.final_mixer.input_mix_up.k);
     }
     if (std::getenv("NINFER_DEBUG_SAMPLE") != nullptr) { std::fprintf(stderr, "[mix-site-B] tokens=%d\n", round_ws.hyper_hidden.ne[1]); }
+    if (std::getenv("NINFER_DEBUG_SAMPLE") != nullptr) {
+        const auto repS = [&](const char* label, const Tensor& t) {
+            const std::size_t n = static_cast<std::size_t>(t.ne[0]) * t.ne[1];
+            std::vector<std::uint16_t> host(n);
+            cudaMemcpyAsync(host.data(), t.data, n * sizeof(std::uint16_t),
+                            cudaMemcpyDeviceToHost, stream);
+            cudaStreamSynchronize(stream);
+            std::size_t bad = 0; float lo = 0.0F, hi = 0.0F; std::size_t fin = 0;
+            for (std::size_t i = 0; i < n; ++i) {
+                const std::uint32_t bits = static_cast<std::uint32_t>(host[i]) << 16U;
+                float v = 0.0F; std::memcpy(&v, &bits, sizeof(v));
+                if (!std::isfinite(v)) { ++bad; continue; }
+                if (fin == 0) { lo = hi = v; } else { lo = std::min(lo, v); hi = std::max(hi, v); }
+                ++fin;
+            }
+            std::fprintf(stderr, "[siteA] %s ne=(%d,%d) bad=%zu lo=%.4f hi=%.4f\n", label, t.ne[0],
+                         t.ne[1], bad, lo, hi);
+        };
+        repS("hyper_hidden", round_ws.hyper_hidden);
+        repS("last_hidden", last_hidden);
+    }
     flash_next_hyper_mix(last_hidden, model.final_mixer, round_ws.single_token_hyper_scratch,
                          final_hidden, stream);
     emit_state("final_hidden", final_hidden);
