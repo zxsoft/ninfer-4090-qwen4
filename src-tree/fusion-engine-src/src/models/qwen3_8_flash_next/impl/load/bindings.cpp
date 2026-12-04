@@ -356,15 +356,15 @@ PlePlan bind_ple(Binder& binder) {
         .convolution = bind_device(binder, prefix + "convolution", NumericFormat::BF16, kBf16Layout,
                                    {4, 10'240}),
         .key_projection = bind_device(binder, prefix + "key_projection", NumericFormat::BF16,
-                                      kBf16Layout, {10'240, 2'560}),
+                                      kBf16Layout, {geometry::kConcat, geometry::kHidden}),
         .conv_norm =
-            bind_device(binder, prefix + "conv_norm", NumericFormat::BF16, kBf16Layout, {10'240}),
+            bind_device(binder, prefix + "conv_norm", NumericFormat::BF16, kBf16Layout, {geometry::kConcat}),
         .key_norm =
-            bind_device(binder, prefix + "key_norm", NumericFormat::BF16, kBf16Layout, {10'240}),
+            bind_device(binder, prefix + "key_norm", NumericFormat::BF16, kBf16Layout, {geometry::kConcat}),
         .query_norm =
-            bind_device(binder, prefix + "query_norm", NumericFormat::BF16, kBf16Layout, {10'240}),
+            bind_device(binder, prefix + "query_norm", NumericFormat::BF16, kBf16Layout, {geometry::kConcat}),
         .value_projection   = bind_device(binder, prefix + "value_projection", NumericFormat::BF16,
-                                          kBf16Layout, {2'560, 2'560}),
+                                          kBf16Layout, {geometry::kHidden, geometry::kHidden}),
         .layer_multipliers  = bind_mapped(binder, prefix + "embedding/layer_multipliers",
                                           NumericFormat::I64, kBf16Layout, {3}),
         .ngram_head_offsets = bind_mapped(binder, prefix + "embedding/ngram_head_offsets",
