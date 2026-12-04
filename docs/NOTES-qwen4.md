@@ -269,3 +269,48 @@ recipe 里需要做融合（拼接 q/k/v），或给 binder 加拆分形式—�
 | 361/362 | `{2560, 4608}` / `{2560}` | vision merger | 视觉塔维度，Qwen4 是 1152/2560，**另需一套** |
 
 注意 13312 与 6144 的语义要靠 Flash-Next 的 attention 实现反推（`q_gate_order` 提示 query 与 gate 分开存）。
+
+## 2026-12-05 凌晨（目标轮 6–7）：装配跑到参数绑定，容器是混合精度
+
+### 已打通的装配关卡（每层都有对应提交）
+
+```
+text/final_norm             → 分派：architectures=Qwen4MoeForCausalLM 走 Flash-Next 装配
+unsupported model identity  → loader 身份白名单接受 qwen4 / 空
+artifact identity '/'       → package 权重配方回退
+missing resource frontend/  → 两处资源查找支持 resource/text 前缀（planning 89us → 4.8ms）
+text/token_embedding 形状   → 容器无词嵌入，回退到 output_head
+text/output_head 表示不匹配  → 当前：容器是混合精度，binder 写死 BF16
+```
+
+### 容器的数值格式分布（1288 个 weight 对象）
+
+| 格式 | 数量 |
+|---|---:|
+| bf16 | 570 |
+| fp8_e4m3fn_row_bf16 | 336 |
+| **nf4_g16_e4m3fn** | **128** |
+| **nvfp4** | **82** |
+| fp32 | 60 |
+| q4_g64_fp16 | 55 |
+| q5_g64_fp16 | 54 |
+| q8_g32_fp16 | 2 |
+| q6_g64_fp16 | 1 |
+
+布局：`contiguous_le_v1`(630) / `row_scale_v1`(336) / `row_paged_g16_4k_v1`(128) / `row_split_k128_v1`(112)。
+
+**结论：这不是"BF16 容器"，是新版的混合精度方案**（bf16 主干 + fp8 投影 + 4bit 专家）。
+我们的 binder 对每个参数写死了格式（`NumericFormat::BF16` 等），所以必然对不上。
+
+### 下轮的正确做法：格式宽容绑定
+
+`binder.find(name)` 已经能拿到描述符（`port::TensorDescriptor`，含 format/layout/shape），
+因此绑定可以改成「先查描述符，按它声明的格式绑」，而不是按写死的 BF16。
+
+这比逐个改常量更彻底：同一次改动会同时修好 output_head、attention 投影与专家。
+
+### 注意：4090 与 nvfp4
+
+容器里有 82 个 `nvfp4` 和 128 个 `nf4_g16_e4m3fn`。4090（sm_89）没有 fp4 张量核心，
+这些张量在 4090 上只能反量化使用（引擎已有 `cpu_expert_nvfp4.h` 这类路径）。
+**真正的 nvfp4 加速是 Blackwell（5090+）专属**，所以即使跑通，4090 上的速度也未必理想。
