@@ -1,6 +1,7 @@
 ﻿#include "models/qwen3_8_flash_next/impl/ple_decode_kernels.h"
 
 #include "core/device.h"
+#include "models/qwen3_8_flash_next/impl/geometry.h"
 
 #include <cuda_bf16.h>
 #include <cuda_runtime.h>
@@ -314,18 +315,23 @@ __global__ void ple_dequant_kernel(const std::uint8_t* __restrict__ codes,
     const int idx = blockIdx.x * blockDim.x + threadIdx.x;
     if (idx >= total_pairs) { return; }
 
-    const int t             = idx / 1280;
-    const int pair_in_token = idx % 1280;
-    const int head          = pair_in_token / 80;
-    const int pair_in_row   = pair_in_token % 80;
+    // Flash-Next packed 80 code pairs per shard row (width 160) and therefore 1280 per token;
+    // Qwen4's width is 128, i.e. 64 pairs per row and 1024 per token.
+    constexpr int kPairsPerRow   = geometry::kPleWidth / 2;
+    constexpr int kPairsPerToken = 16 * kPairsPerRow;
+    const int t             = idx / kPairsPerToken;
+    const int pair_in_token = idx % kPairsPerToken;
+    const int head          = pair_in_token / kPairsPerRow;
+    const int pair_in_row   = pair_in_token % kPairsPerRow;
 
     const int row_idx       = t * 16 + head;
-    const std::uint8_t packed = codes[row_idx * 80 + pair_in_row];
+    const std::uint8_t packed = codes[row_idx * kPairsPerRow + pair_in_row];
     const std::uint8_t code0  = packed & 0x0FU;
     const std::uint8_t code1  = static_cast<std::uint8_t>(packed >> 4U);
 
     const int scale_group          = pair_in_row / 8;
-    const std::uint16_t scale_bits = scales[row_idx * 10 + scale_group];
+    constexpr int kGroupsPerRow = geometry::kPleWidth / 16;
+    const std::uint16_t scale_bits = scales[row_idx * kGroupsPerRow + scale_group];
 
     const __half_raw hr{scale_bits};
     const float scale = __half2float(__half(hr));
@@ -342,9 +348,16 @@ __global__ void ple_dequant_kernel(const std::uint8_t* __restrict__ codes,
 void flash_next_ple_dequant_launch(const void* compressed, Tensor& output, int tokens,
                                    cudaStream_t stream) {
     if (tokens <= 0) { return; }
-    const int total_pairs = tokens * 1280;
-    const auto* codes     = static_cast<const std::uint8_t*>(compressed);
-    const auto* scales    = reinterpret_cast<const std::uint16_t*>(codes + tokens * 1280);
+    // One token covers every PLE shard: 16 * kPleWidth columns, packed two codes per byte, then
+    // one binary16 scale per 16 columns. Flash-Next's width (160) gave 1280 code bytes per token;
+    // Qwen4's width (128) gives 1024, and hardcoding 1280 made the scale plane start inside the
+    // code plane, so every dequantised value was garbage.
+    const int codes_per_token = 16 * geometry::kPleWidth / 2;
+    const int total_pairs     = tokens * codes_per_token;
+    const auto* codes         = static_cast<const std::uint8_t*>(compressed);
+    const auto* scales =
+        reinterpret_cast<const std::uint16_t*>(codes + static_cast<std::size_t>(tokens) *
+                                                            codes_per_token);
     auto* out             = reinterpret_cast<__nv_bfloat162*>(output.data);
 
     constexpr int kBlock = 256;
