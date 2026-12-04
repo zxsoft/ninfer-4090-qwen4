@@ -1,6 +1,10 @@
 ﻿#include "models/qwen3_8_flash_next/impl/hyper_connection_kernels.h"
 
 #include "core/device.h"
+#include <cstdio>
+#include <cstring>
+#include <cmath>
+#include <vector>
 #include "models/qwen3_8_flash_next/impl/geometry.h"
 #include "ops/common/math.cuh"
 #include "ops/common/warp.cuh"
@@ -126,6 +130,26 @@ __device__ __forceinline__ void hyper_low_rank_epilogue(float sum, int row, int 
 // Kernel 1 (legacy decode route): Vectorized 4-Stream Group RMSNorm
 // Grid: dim3(4, tokens), Block: 256 threads
 // =========================================================================
+namespace {
+// Diagnostic: report the finite range of a scratch buffer (gated by NINFER_DEBUG_SAMPLE).
+void debug_report(const char* label, const void* data, std::size_t elements) {
+    if (std::getenv("NINFER_DEBUG_SAMPLE") == nullptr) { return; }
+    std::vector<unsigned short> host(elements);
+    cudaMemcpy(host.data(), data, elements * sizeof(unsigned short), cudaMemcpyDeviceToHost);
+    std::size_t bad = 0, finite = 0;
+    float lo = 0.0F, hi = 0.0F;
+    for (std::size_t i = 0; i < elements; ++i) {
+        const std::uint32_t bits = static_cast<std::uint32_t>(host[i]) << 16U;
+        float value = 0.0F;
+        std::memcpy(&value, &bits, sizeof(value));
+        if (!std::isfinite(value)) { ++bad; continue; }
+        if (finite == 0) { lo = hi = value; } else { lo = std::min(lo, value); hi = std::max(hi, value); }
+        ++finite;
+    }
+    std::fprintf(stderr, "[mixdbg] %s n=%zu lo=%.4f hi=%.4f bad=%zu\n", label, elements, lo, hi, bad);
+}
+} // namespace
+
 __global__ void __launch_bounds__(kNormThreads)
 group_norm_vectorized_kernel(const __nv_bfloat16* __restrict__ hidden,
                              const __nv_bfloat16* __restrict__ norm,
@@ -752,12 +776,15 @@ void flash_next_hyper_prepare_route_launch(const Tensor& hidden,
             static_cast<__nv_bfloat16*>(scratch.low_rank.data),
             static_cast<float*>(scratch.injection.data), tokens, kTotalRows, stream);
 
+        debug_report("low_rank", scratch.low_rank.data,
+                     static_cast<std::size_t>(kLowRank) * tokens);
         mix_up_and_reduce_kernel<<<dim3(kHidden, tokens), 128, 0, stream>>>(
             static_cast<const __nv_bfloat16*>(scratch.normalized.data),
             static_cast<const __nv_bfloat16*>(scratch.low_rank.data),
             static_cast<const __nv_bfloat16*>(weights.input_mix_up.qdata),
             static_cast<__nv_bfloat16*>(block_input.data), tokens);
         CUDA_CHECK(cudaGetLastError());
+        debug_report("mix_out", block_input.data, static_cast<std::size_t>(kHidden) * tokens);
     } else {
         // Prefill route (T >= 16) - Weight-Stationary & Tensor Core Accelerated
         // 1. Group Norm
@@ -803,6 +830,7 @@ void flash_next_hyper_mix_launch(const Tensor& hidden, const HyperMixerWeights& 
     flash_next_hyper_mix_route_launch(hidden, weights, scratch, block_input, stream,
                                       flash_next_hyper_decode_route());
 }
+
 
 void flash_next_hyper_mix_route_launch(const Tensor& hidden, const HyperMixerWeights& weights,
                                        FlashNextHyperWorkspace& scratch, Tensor& block_input,
