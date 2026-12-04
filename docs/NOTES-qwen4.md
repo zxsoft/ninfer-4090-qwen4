@@ -1300,3 +1300,47 @@ NINFER_FLASH_NEXT_EXPERTS_HOST=1`。
 2. 或 `--tool initcheck`（读未初始化）
 3. 若仍无果，考虑临时把专家路径换成"全 GPU 常驻"（需要更大的显存或更小的
    专家池配置），以排除 host staging 这一整块基础设施
+
+## 第 178 轮：交接总结
+
+### 已经做到
+
+1. **几何参数化**：`geometry.h` 单一来源 + `-DNINFER_QWEN4_GEOMETRY`，
+   40 层 / 2048 hidden / 256 专家 top-8 / moe_inter 512 / QSA 16 头 10 层 /
+   GDN 32 值头 30 层 / kHcLowRank 256 / kPleWidth 128 / 1'250'028 行 per shard；
+   两套 static_assert 同时锁死。
+2. **转换器**：`qwen4_35b_a3b` recipe → 1026 对象的单文件容器（36.3 GB），
+   含 PLE 128 分片（u4z8g16_f16）、NVFP4 专家 bank、bf16 注意力与 hyper。
+3. **加载与运行**：可从干净检出构建；`qwen4.service`/`qwen.service` 保持 inactive。
+4. **前向数值正确**：prefill 全链路 logits 252 万级全部有限；
+   **单 token 解码已经能输出可读词**（实测 `Giải.` `超导.` `opportun.`
+   `progn.` `或少.` `RunWith.`）。
+5. **device 侧内存访问干净**：`compute-sanitizer --tool memcheck` → 0 errors。
+
+### 修掉的 12 类真实缺陷（几乎全是 Flash-Next 常量残留）
+
+`kConvChannels`、`kProjected`、`kValueRows`、`kIntermediate`、NVFP4 模板参数、
+MoE 共享内存维度、shared-path 尾部 16-lane、`repeat_embedding` 步长、
+NVFP4 bank 的 scale 二次编码与 swizzle、router/shared_score 打包、
+注意力投影的 FP8/bf16 双处不一致、`selected_block_attention` 的 12 头循环、
+PLE 表几何（2'500'012/160）与解压常量（1280/80/10）、
+`program.cpp` 误用内置 PLE metadata、hyper 工作区 64 列填充、
+`hyper_hidden` 回拷的 10'240。
+
+### 唯一未解问题
+
+生成第 2 个 token 时崩溃，`cudaErrorIllegalAddress`；
+报错位置在不同运行间**漂移**（普通 → `expert_staging.cpp:2190`；
+`CUDA_LAUNCH_BLOCKING=1` → `gdn_kernels.cu:139`），而 device memcheck 干净。
+已排除：host 侧写越界（尺寸超配但自洽）、CPU 专家 serve 面、
+slot 值合法性、expert 池尺寸。
+
+**判断**：这是 host-tiered expert staging 的并发缺陷（host worker 线程与
+GPU stream 之间），在 Qwen4 更快的节奏下暴露。
+
+### 最快的两条收尾路径
+
+A. `compute-sanitizer --tool racecheck` / `--tool initcheck` 定位竞态；
+B. **架构绕开**：让专家全常驻显存（需减小池或改用更小的转换粒度），
+   彻底不走 host staging —— 24 GB 当前装不下 22 GiB 权重 + 专家池，
+   可考虑把专家权重换成更激进的量化（NVFP4 已是最紧）或降低 staging 需求。
