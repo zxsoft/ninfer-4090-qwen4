@@ -78,6 +78,10 @@ FlashNextRuntimeAllocation::FlashNextRuntimeAllocation(FlashNextRuntimePlan plan
 
 void FlashNextRuntimeAllocation::materialize_views() {
     auto* cur                       = static_cast<std::byte*>(storage_->p);
+    const auto layout_off = [&]() {
+        return static_cast<std::size_t>(cur - static_cast<std::byte*>(storage_->p));
+    };
+    const bool kv_debug = std::getenv("NINFER_DEBUG_KV") != nullptr;
     const std::uint32_t concurrency = plan_.config.max_concurrency;
 
     // 1. Attention KV pages (12 layers, Key & Value)
@@ -100,6 +104,7 @@ void FlashNextRuntimeAllocation::materialize_views() {
         cur += att_kv_bytes;
     }
 
+    if (kv_debug) { std::fprintf(stderr, "[sec] before 2 = %zu\n", layout_off()); }
     // 2. Indexer compressed block keys (12 layers)
     // [128, 64, indexer_physical_pages] BF16
     const std::size_t idx_keys_bytes =
@@ -110,6 +115,7 @@ void FlashNextRuntimeAllocation::materialize_views() {
         cur += idx_keys_bytes;
     }
 
+    if (kv_debug) { std::fprintf(stderr, "[sec] before 3 = %zu\n", layout_off()); }
     // 3. Shared Single Block tables (1 attention block table + 1 indexer block table)
     const std::size_t att_table_bytes =
         align_up_256(static_cast<std::size_t>(plan_.attention_logical_pages) * concurrency *
@@ -131,6 +137,7 @@ void FlashNextRuntimeAllocation::materialize_views() {
         state_view_.qsa_indexer_caches[i].block_tables   = shared_idx_table;
     }
 
+    if (kv_debug) { std::fprintf(stderr, "[sec] before 4 = %zu\n", layout_off()); }
     // 4. Recurrent states
     // 36 GDN conv: [10240, 3, state_slots] BF16
     const std::size_t gdn_conv_bytes =
@@ -189,6 +196,7 @@ void FlashNextRuntimeAllocation::materialize_views() {
         cur += align_up_256(3ULL * plan_.state_slots * sizeof(std::int32_t));
     }
 
+    if (kv_debug) { std::fprintf(stderr, "[sec] before 5 = %zu\n", layout_off()); }
     // 5. Round buffers (device ingress/egress structs, gathered PLE, final hidden, logits)
     device_ingress_ = cur;
     cur += align_up_256(sizeof(FlashNextDecodeIngress));
