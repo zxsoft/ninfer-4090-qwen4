@@ -1,6 +1,7 @@
 ﻿#pragma once
 
 
+#include "models/qwen3_8_flash_next/impl/geometry.h"
 #include "core/weight.h"
 #include "core/tensor.h"
 #include "models/qwen3_8_flash_next/impl/expert_bank.h"
@@ -17,8 +18,8 @@ class DeviceArena;
 
 namespace ninfer::models::qwen3_8_flash_next::detail {
 
-inline constexpr std::size_t kFullAttentionLayers = 12;
-inline constexpr std::size_t kGdnLayers           = 36;
+inline constexpr std::size_t kFullAttentionLayers = geometry::kQsaLayers;
+inline constexpr std::size_t kGdnLayers           = geometry::kGdnLayers;
 
 struct HyperConnectionWeights {
     Weight block_inject;

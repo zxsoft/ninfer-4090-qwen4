@@ -288,7 +288,7 @@ class Recipe:
                 for _, value in items
             )
 
-        def parent_shape(items, chosen):
+        def parent_shape(items, chosen, keep_rank3=False):
             sources = [
                 _slice_source(value.source, value.begin, value.end)
                 for _, value in items
@@ -301,7 +301,7 @@ class Recipe:
             first = sources[0].shape
             direct = isinstance(get_format(items[0][1].format), DirectFormat)
             if len(sources) == 1:
-                if direct or len(first) == 2:
+                if direct or len(first) == 2 or (keep_rank3 and len(first) == 3):
                     return first, sources
                 return (prod(first[:-1]), first[-1]) if first else (1, 1), sources
             if all(len(source.shape) == 1 for source in sources):
@@ -353,7 +353,8 @@ class Recipe:
                 raise ValueError(
                     "explicit grouping has incompatible formats, layouts or methods"
                 )
-            dims, sources = parent_shape(items, chosen)
+            keep_rank3 = items[0][1].layout == "expert_blockscale_k16_m128x4_v1"
+            dims, sources = parent_shape(items, chosen, keep_rank3)
             selection = items[0][1]
             layout = selection.layout or default_layout(selection.format)
             divisors = parent_divisors(sources, selection)

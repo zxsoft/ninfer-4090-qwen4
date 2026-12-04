@@ -651,7 +651,9 @@ PleWeights load_ple(const PlePlan& plan, const artifact::MaterializedArtifact& b
             encoded_hash = fnv1a64(encoded_hash, encoded);
             encoded_bytes += encoded.size();
         }
-        out.table.shards[shard] = make_ple_shard_view(encoded);
+        out.table.shards[shard] = make_ple_shard_view(
+            encoded, static_cast<std::uint64_t>(geometry::kPleRowsPerShard),
+            static_cast<std::uint64_t>(geometry::kPleWidth));
         // Block-7 alignment ④: record the shard payload's absolute offset in the entry file for the
         // optional direct-read path (NINFER_FLASH_NEXT_PLE_IO_DIRECT). DEFENSIVE: a query failure
         // leaves 0 ("unknown"), which the direct path refuses loudly -- the load itself and every

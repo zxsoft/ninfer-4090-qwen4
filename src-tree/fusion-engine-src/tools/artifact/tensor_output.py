@@ -70,7 +70,11 @@ class TensorOutput:
             g = row_scale_geometry(self.format, obj.shape)
             gaps = ((g.code_plane_bytes, g.scale_plane_offset),)
         elif isinstance(self.format, Nvfp4Format):
-            g = block_scale_geometry(self.format, obj.shape)
+            g = (
+                expert_blockscale_bank_geometry(self.format, obj.shape)
+                if len(obj.shape) == 3
+                else block_scale_geometry(self.format, obj.shape)
+            )
             gaps = ((g.code_plane_bytes, g.scale_plane_offset),)
         else:
             gaps = ()
@@ -87,10 +91,16 @@ class TensorOutput:
         weight_divisor: bytes | None = None,
     ) -> None:
         obj = self.object
-        if len(obj.shape) != 2 or not 0 <= row_begin < obj.shape[0]:
+        # A rank-three shape is an expert bank: rows are flattened expert-major, so the row count is
+        # the product of every dimension but the last.
+        total_rows = obj.shape[0]
+        k = obj.shape[-1]
+        if len(obj.shape) == 3:
+            total_rows = obj.shape[0] * obj.shape[1]
+        if len(obj.shape) not in (2, 3) or not 0 <= row_begin < total_rows:
             raise ValueError(f"{obj.id}: invalid encoded row origin {row_begin}")
-        rows, k = codes.shape[0], obj.shape[1]
-        if rows <= 0 or row_begin + rows > obj.shape[0]:
+        rows = codes.shape[0]
+        if rows <= 0 or row_begin + rows > total_rows:
             raise ValueError(f"{obj.id}: encoded rows exceed parent")
         self._padding()
         if isinstance(self.format, QuantFormat):

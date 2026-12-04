@@ -22,6 +22,8 @@ inline constexpr int kMoeInter    = 512;    // routed-expert intermediate width
 inline constexpr int kSharedInter = 512;    // shared-expert intermediate width
 inline constexpr int kHeadDim     = 256;
 inline constexpr int kPleRowsPerShard = 1'250'028;   // per PLE shard
+inline constexpr int kQsaLayers       = 10;     // indexed_attention blocks
+inline constexpr int kGdnLayers       = 30;     // linear_attention blocks
 inline constexpr int kQsaHeads    = 16;
 inline constexpr int kQsaKvHeads  = 2;
 inline constexpr int kGdnKeyHeads = 16;   // linear_num_key_heads (both instances)
@@ -38,6 +40,8 @@ inline constexpr int kMoeInter    = 640;
 inline constexpr int kSharedInter = 640;
 inline constexpr int kHeadDim     = 256;
 inline constexpr int kPleRowsPerShard = 2'500'012;   // per PLE shard
+inline constexpr int kQsaLayers       = 12;
+inline constexpr int kGdnLayers       = 36;
 inline constexpr int kQsaHeads    = 24;
 inline constexpr int kQsaKvHeads  = 2;   // 13312 = 2*6144 + 2*512 反推
 inline constexpr int kGdnKeyHeads = 16;   // linear_num_key_heads (both instances)
