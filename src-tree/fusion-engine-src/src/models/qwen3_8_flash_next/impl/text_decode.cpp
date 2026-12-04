@@ -571,7 +571,28 @@ void flash_next_text_prefill_chunk(const TextModelView& model, const Tensor& emb
             std::fprintf(stderr, "[hyper-empty-attn2] layer=%zu\n", layer);
         }
         // Attention hyper prepare -> block_input [2560, T]
-        flash_next_hyper_prepare(round_ws.hyper_hidden, model.layers[layer].attention_hyper,
+
+        if (std::getenv("NINFER_DEBUG_SAMPLE") != nullptr && layer == 0) {
+            const std::size_t n = static_cast<std::size_t>(round_ws.hyper_hidden.ne[0]) *
+                                  round_ws.hyper_hidden.ne[1];
+            std::vector<std::uint16_t> host(n);
+            CUDA_CHECK(cudaMemcpyAsync(host.data(), round_ws.hyper_hidden.data, n * sizeof(std::uint16_t),
+                                       cudaMemcpyDeviceToHost, stream));
+            CUDA_CHECK(cudaStreamSynchronize(stream));
+            // per-token bad counts (token stride = kConcat = ne[0])
+            const std::size_t stride = static_cast<std::size_t>(round_ws.hyper_hidden.ne[0]);
+            const std::size_t tokens_n = static_cast<std::size_t>(round_ws.hyper_hidden.ne[1]);
+            for (std::size_t t = 0; t < tokens_n; ++t) {
+                std::size_t bad = 0;
+                for (std::size_t i = 0; i < stride; ++i) {
+                    const std::uint32_t bits = static_cast<std::uint32_t>(host[t * stride + i]) << 16U;
+                    float v = 0.0F; std::memcpy(&v, &bits, sizeof(v));
+                    if (!std::isfinite(v)) { ++bad; }
+                }
+                if (bad != 0) { std::fprintf(stderr, "[pre-prepare] token %zu bad=%zu\n", t, bad); }
+            }
+            std::fprintf(stderr, "[pre-prepare] done tokens=%zu\n", tokens_n);
+        }        flash_next_hyper_prepare(round_ws.hyper_hidden, model.layers[layer].attention_hyper,
                                  round_ws.hyper_scratch, round_ws.block_input, stream);
         if (std::getenv("NINFER_DEBUG_SAMPLE") != nullptr && layer == 0) {
             const auto rep = [&](const char* label, const Tensor& t) {
