@@ -841,3 +841,30 @@ GDN 槽位）出问题。
 若状态有 NaN → prefill 未写满 30 层状态；
 若状态干净 → 是 decode kernel 在 value_heads=32 下的 stride 问题
 （对照 gdn.cpp:82 的 48）。
+
+## 第 155 轮：GDN 算子无字面量残留，问题收窄到"状态 vs 内核"
+
+- `src/ops/linear_attention/gated_delta_net/chunked/launch.cu` 与相关 .cuh 中
+  未发现 48 / 36 等 Flash-Next 字面量，算子按参数驱动 ✓
+- 因此 48（gdn.cpp:82）只是 workspace 容量，超配无害
+
+### 现状收敛为两种可能
+
+第 38 层（gdn_ordinal=29）GDN 在干净输入上产出 NaN，而同层 prefill 正常：
+
+A. **状态里有 NaN**：prefill 没有写满 30 层 conv/ssm 状态，
+   decode 读到最后一层时是未初始化内存。
+B. **decode 内核在该层越界/错位**：与层号相关的 stride 计算。
+
+区分方法（一次探针即可）：
+在 `flash_next_gdn_decode` 入口打印
+`gdn_idx`、`source_slot`、`destination_slot`，
+以及 `convolution_states.slice(2, source_slot)` 的 bad 计数。
+
+- 若状态含 NaN → 走 A，去查 prefill 的 GDN 状态写入循环上界
+- 若状态干净 → 走 B，对比首次/末层的 stride 参数
+
+### 备注
+
+该问题已持续多轮未破，建议下一轮**先做这个探针再做任何修改**，
+避免继续在无证据的情况下改代码。
