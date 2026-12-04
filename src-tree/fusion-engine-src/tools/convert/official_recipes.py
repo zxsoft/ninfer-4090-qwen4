@@ -183,7 +183,8 @@ def qwen4_35b_a3b(model, recipe, sources):
             continue
         if name.endswith(("/mlp/experts/gate_up", "/mlp/experts/down")):
             # The engine's expert banks only decode NVFP4 or ggml blocks.
-            recipe.assign(name, format="nvfp4", method=nvfp4_maxabs)
+            recipe.assign(name, format="nvfp4", layout="expert_blockscale_k16_m128x4_v1",
+                          method=nvfp4_maxabs)
             continue
         if "/moe/experts/" in name or "/mlp/experts/" in name:
             format = Q4 if not name.endswith("/down") else Q6

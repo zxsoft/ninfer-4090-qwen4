@@ -22,6 +22,7 @@ from .formats import (
     get_format,
 )
 from .layouts import (
+    expert_blockscale_bank_geometry,
     packed_u4_g16_geometry,
     block_scale_geometry,
     gguf_blocks_geometry,
@@ -119,6 +120,27 @@ class TensorOutput:
                     f"got {block.dtype} {tuple(block.shape)}"
                 )
             self.write_bytes(row_begin * g.row_bytes, block.numpy().tobytes())
+        elif isinstance(self.format, Nvfp4Format) and len(obj.shape) == 3:
+            # Rank-three expert bank: one code plane over every expert's matrix, a 256-aligned scale
+            # plane, then four divisor bytes per expert. Rows are flattened expert-major, matching
+            # how the engine indexes the bank.
+            g = expert_blockscale_bank_geometry(self.format, obj.shape)
+            k = g.k
+            expert_rows = obj.shape[1]
+            if row_begin % 128 or rows % 128:
+                raise ValueError(f"{obj.id}: NVFP4 bank output needs whole 128-row tiles")
+            if weight_divisor is None:
+                raise ValueError(f"{obj.id}: NVFP4 bank output needs a weight divisor")
+            self.write_bytes(row_begin * (k // 2),
+                             codes.contiguous().view(torch.uint8).reshape(rows, k // 2).numpy().tobytes())
+            scales_fp16 = scales.contiguous().to(torch.float8_e4m3fn).view(torch.uint8)
+            self.write_bytes(g.scale_plane_offset + row_begin * (k // 16),
+                             scales_fp16.reshape(rows, k // 16).numpy().tobytes())
+            # every expert shares the same divisor word; write the whole array once
+            if row_begin == 0:
+                count = obj.shape[0]
+                self.write_bytes(g.weight_divisor_offset, weight_divisor * count)
+            del expert_rows
         elif isinstance(self.format, Nvfp4Format):
             if row_begin % 128 or rows % 128 or weight_divisor is None:
                 raise ValueError(
