@@ -24,10 +24,10 @@ llama.cpp**, and this page says so plainly, with the reason and the numbers
 |---|---|
 | Correct generation | ✅ e.g. *"What is the capital of France?"* → `Paris`; *"2+2?"* → `4`; Romeo & Juliet → `Shakespeare`; coherent Chinese and English long-form |
 | Bit-wise determinism | ✅ same greedy prompt, three runs, identical output hash |
-| Decode throughput, best (FP8 container, all experts resident) | **104.7 tok/s** (400-token slope; gate-verified) |
+| Decode throughput, best (FP8 container incl. output head, all experts resident) | **111.7 tok/s** (400-token slope; gate-verified) |
 | Decode throughput, host-tiered experts | 75 tok/s (FP8 container) / 51.6 tok/s (bf16 container) |
 | Prefill throughput | **172 tok/s**; TTFT ≈ 200–360 ms |
-| llama.cpp + UD-IQ4_XS, same prompt & length | **147.6 tok/s** → we are **1.4× slower** (was 2.9×) |
+| llama.cpp + UD-IQ4_XS, same prompt & length | **147.6 tok/s** → we are **1.32× slower** (was 2.9×) |
 | Checkpoint | 29.80 GiB (FP8) / 34.08 GiB (bf16), **4.61–5.27 bits/parameter** effective |
 | Fixes landed in this port | **20+** (all "Flash-Next literal left behind" class) |
 
@@ -243,10 +243,10 @@ Per-round evidence, wrong turns included, is in [docs/NOTES-qwen4.md](docs/NOTES
 |---|---|
 | 正确生成 | ✅ 例：*"法国首都是？"* → `Paris`；*2+2* → `4`；罗密欧与朱丽叶 → `Shakespeare`；中英长文均连贯 |
 | 位级确定性 | ✅ 同一贪心 prompt 跑三次，输出哈希完全相同 |
-| 解码吞吐（最好：FP8 容器 + 专家全驻） | **104.7 tok/s**（400 token 斜率，门禁认证） |
+| 解码吞吐（最好：FP8 容器含输出头 + 专家全驻） | **111.7 tok/s**（400 token 斜率，门禁认证） |
 | 专家分层时的解码 | FP8 容器 75 / bf16 容器 51.6 tok/s |
 | prefill 吞吐 | **172 tok/s**；TTFT ≈ 200–360 ms |
-| 同机 llama.cpp + UD-IQ4_XS（同 prompt 同长度） | **147.6 tok/s** → 我们**慢 1.4 倍**（原来 2.9 倍） |
+| 同机 llama.cpp + UD-IQ4_XS（同 prompt 同长度） | **147.6 tok/s** → 我们**慢 1.32 倍**（原来 2.9 倍） |
 | 容器 | 29.80 GiB（FP8）/ 34.08 GiB（bf16），等效 **4.61–5.27 bit/参数** |
 | 本次移植修掉的缺陷 | **20+ 处**（全部是"Flash-Next 字面量残留"这一类） |
 
