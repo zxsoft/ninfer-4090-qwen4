@@ -249,9 +249,17 @@ def grouped_mse(request: PrepareRequest) -> PreparedMethod:
 
 
 def fp8_row_maxabs(request: PrepareRequest) -> PreparedMethod:
-    """Round inputs to BF16, then quantize to FP8 codes with BF16 row scales."""
-    if request.target.format != "fp8_e4m3fn_row_bf16" or len(request.target.shape) != 2:
+    """Round inputs to BF16, then quantize to FP8 codes with BF16 or FP32 row scales.
+
+    Both row-scaled spellings are produced here. The engine's own FP8 validators
+    (`exact_output_head`, `exact_token_embedding`, `exact_storage_weight`) accept only
+    `fp8_e4m3fn_row_f32`, so a job that wants FP8 weights the target will load must ask for the F32
+    scale word; the BF16 spelling stays for artifacts the CPU/older paths read.
+    """
+    _FP8_ROW_FORMATS = ("fp8_e4m3fn_row_bf16", "fp8_e4m3fn_row_f32")
+    if request.target.format not in _FP8_ROW_FORMATS or len(request.target.shape) != 2:
         raise ValueError("fp8_row_maxabs requires the row-scaled FP8 matrix format")
+    want_f32_scales = request.target.format == "fp8_e4m3fn_row_f32"
     _preflight(request)
     n, k = request.target.shape
 
@@ -264,7 +272,11 @@ def fp8_row_maxabs(request: PrepareRequest) -> PreparedMethod:
                 .to(torch.bfloat16)
             )
             encoded = quantize_bf16_rows(values)
-            output.write_codes(begin, encoded.codes, encoded.scales)
+            scales = encoded.scales
+            if want_f32_scales:
+                # The row scale was chosen on the BF16 grid, so widening to FP32 is exact.
+                scales = scales.float()
+            output.write_codes(begin, encoded.codes, scales)
 
     return request.job(produce=produce)
 

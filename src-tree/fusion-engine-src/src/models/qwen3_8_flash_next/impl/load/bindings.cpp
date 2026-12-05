@@ -112,11 +112,31 @@ HyperConnectionPlan bind_hyper(Binder& binder, const std::string& prefix,
         return bind_optional_device(binder, prefix + std::string(suffix), NumericFormat::BF16,
                                     kBf16Layout, shape, enabled);
     };
+    // The two rank-two mixers are the only hyper-connection tensors big enough to be worth
+    // quantising (256 x kConcat and kConcat x 256, repeated twice per layer). They are bound from
+    // what the artifact declares -- FP8 row-scaled is accepted downstream -- instead of being
+    // pinned to BF16. `norm` is rank one and `block_inject` is 4 rows, so both stay BF16: FP8 row
+    // scales need a rank-two matrix, and their bytes are noise either way.
+    const auto bind_declared = [&](std::string_view suffix,
+                                   std::initializer_list<std::uint64_t> shape) {
+        NumericFormat format = NumericFormat::BF16;
+        StorageLayout layout = kBf16Layout;
+        if (const auto* descriptor = binder.find(prefix + std::string(suffix))) {
+            if (const auto* tensor = std::get_if<port::TensorDescriptor>(descriptor)) {
+                format = tensor->format;
+                layout = tensor->layout;
+            }
+        }
+        return bind_optional_device(binder, prefix + std::string(suffix), format, layout, shape,
+                                    enabled);
+    };
     return {
         .block_inject   = bind("block_inject", {geometry::kStreams, geometry::kConcat}),
         .norm           = bind("norm", {geometry::kConcat}),
-        .input_mix_down = bind("input_mix/down", {geometry::kHcLowRank, geometry::kConcat}),
-        .input_mix_up   = bind("input_mix/up", {geometry::kConcat, geometry::kHcLowRank}),
+        .input_mix_down = bind_declared("input_mix/down",
+                                        {geometry::kHcLowRank, geometry::kConcat}),
+        .input_mix_up   = bind_declared("input_mix/up",
+                                        {geometry::kConcat, geometry::kHcLowRank}),
     };
 }
 
@@ -476,12 +496,13 @@ ArtifactLoadPlan bind_artifact(Binder& binder, LoadFeatures features) {    Artif
     // looking at the generated text, not by assumption.
     const char* embedding_name =
         binder.find("text/token_embedding") == nullptr ? "text/output_head" : "text/token_embedding";
-    plan.token_embedding =
-        features.quantize_token_embedding_fp8
-            ? bind_mapped(binder, embedding_name, NumericFormat::BF16, kBf16Layout,
-                          {248'320, geometry::kHidden})
-            : bind_device(binder, embedding_name, NumericFormat::BF16, kBf16Layout,
-                          {248'320, geometry::kHidden});
+    // Bind what the container declares instead of forcing BF16: `exact_token_embedding` accepts a
+    // row-scaled FP8 embedding, and forcing BF16 would put 970 MB back on the device for a tensor
+    // the artifact already stored in 485 MB. The load-time BF16->FP8 conversion is unnecessary
+    // when the artifact is already FP8, so this no longer branches on that feature.
+    plan.token_embedding = bind_declared_or_bf16(binder, embedding_name,
+                                                 {248'320, geometry::kHidden},
+                                                 /*mapped=*/false);
 
     for (std::size_t layer = 0; layer < plan.text_layers.size(); ++layer) {
         const std::string prefix = "text/layers/" + std::to_string(layer) + "/";

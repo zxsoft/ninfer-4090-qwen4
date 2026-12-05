@@ -68,7 +68,11 @@ def default_layout(format: str) -> str:
     if isinstance(kind, DirectFormat):
         return "contiguous_le_v1"
     if isinstance(kind, Fp8RowFormat):
-        return "row_scale_v1"
+        # The two row-scaled spellings differ in scale word width, and each spelling's layout
+        # constant declares that width: `row_scale_v1` is two bytes per row, `row_scale_f32_v1`
+        # four. Returning the two-byte layout for an F32-scale format made the writer refuse the
+        # job ("layout 'row_scale_v1' does not accept format 'fp8_e4m3fn_row_f32'").
+        return "row_scale_f32_v1" if kind.name == "fp8_e4m3fn_row_f32" else "row_scale_v1"
     if isinstance(kind, Nvfp4Format):
         return "block_scale_k16_m128x4_v1"
     if isinstance(kind, GgufFormat):

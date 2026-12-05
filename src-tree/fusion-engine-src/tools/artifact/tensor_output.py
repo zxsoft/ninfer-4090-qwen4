@@ -115,10 +115,17 @@ class TensorOutput:
         elif isinstance(self.format, Fp8RowFormat):
             g = row_scale_geometry(self.format, obj.shape)
             local = row_scale_geometry(self.format, (rows, k))
-            block = memoryview(encode_fp8_row_scaled(codes, scales, (rows, k)))
+            block = memoryview(
+                encode_fp8_row_scaled(codes, scales, (rows, k), self.format.name)
+            )
             self.write_bytes(row_begin * k, block[: local.code_plane_bytes])
+            # The scale row stride is the format's word width (2 for the BF16-scale spelling, 4 for
+            # the F32-scale one); it used to be a literal 2, which made every f32-scaled row land at
+            # half its offset.
+            scale_row_bytes = g.scale_plane_bytes // g.n
             self.write_bytes(
-                g.scale_plane_offset + row_begin * 2, block[local.scale_plane_offset :]
+                g.scale_plane_offset + row_begin * scale_row_bytes,
+                block[local.scale_plane_offset :],
             )
         elif isinstance(self.format, GgufFormat):
             # The rows are the exporter's own block bytes; nothing is decoded or re-encoded.

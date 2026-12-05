@@ -11,11 +11,25 @@ Q5 = "q5_g64_fp16"
 Q6 = "q6_g64_fp16"
 Q8 = "q8_g32_fp16"
 FP8 = "fp8_e4m3fn_row_bf16"
+# FP8 with a 4-byte row scale. The engine's FP8 validators accept only this spelling
+# (`exact_token_embedding` / `exact_output_head` / `exact_storage_weight`), so any FP8 weight the
+# target is expected to load has to use it.
+_FP8_F32 = "fp8_e4m3fn_row_f32"
 
 
 def _assign(recipe, name, format, *, source=None, method=grouped_absmax):
     method = method if format in (Q4, Q5, Q6, Q8) else cast_direct
     recipe.assign(name, format=format, method=method, source=source)
+
+
+def _assign_fp8(recipe, name):
+    """Assign one tensor to FP8 with F32 row scales.
+
+    This bypasses `_assign`, whose contract is "anything that is not q4..q8 is written verbatim":
+    for an FP8 target that would ask `cast_direct` to copy bytes into a format it cannot produce
+    ("cast_direct requires a direct target format"), so the row quantiser is named here instead.
+    """
+    recipe.assign(name, format=_FP8_F32, method=fp8_row_maxabs)
 
 
 def _optional(model, recipe, *, method=grouped_absmax):
@@ -158,10 +172,14 @@ def qwen4_35b_a3b(model, recipe, sources):
                     "int64" if name.endswith(("layer_multipliers", "ngram_head_offsets",
                                               "ngram_head_vocab_sizes")) else "bf16",
                     method=cast_direct)
-    # The engine binds these two full-vocabulary matrices in BF16; keep them unquantized so the
-    # artifact's declared format matches what the target asks for.
-    _assign(recipe, "text/token_embedding", "bf16", method=cast_direct)
-    _assign(recipe, "text/output_head", "bf16", method=cast_direct)
+    # FP8 with F32 row scales. The engine's FP8 validators (`exact_token_embedding`,
+    # `exact_output_head`, `exact_storage_weight`) accept only `fp8_e4m3fn_row_f32`, and on a 24 GB
+    # card these tensors are what decides whether the 16.9 GiB NVFP4 expert bank can stay resident:
+    # the whole non-expert bf16 set is 5.26 GiB and has to come down to about 2.6 GiB.
+    # `_assign` falls back to `cast_direct` for any format outside the q4..q8 family, so the FP8
+    # method has to be named explicitly or the tensor would be written uncompressed.
+    _assign_fp8(recipe, "text/token_embedding")
+    _assign_fp8(recipe, "text/output_head")
     # a_log / dt_bias carry no projection inputs, so the loop below skips them and they would keep
     # the checkpoint's fp32 dtype -- while `bind_gdn` looks their declared format up through
     # `binder.find()`, and a null result falls back to BF16. The loader copies raw bytes without a
@@ -173,8 +191,19 @@ def qwen4_35b_a3b(model, recipe, sources):
             _assign(recipe, name, "bf16", method=cast_direct)
     for name in model.parameters:
         if "hyper_connection/" in name:
-            # The engine binds the hyper-connection norm/mixers in BF16.
-            _assign(recipe, name, "bf16", method=cast_direct)
+            # Only the two rank-two mixers are worth quantising (~0.64 GiB across the model).
+            # `norm` is rank one (FP8 row scales need a matrix) and `block_inject` is four rows.
+            if name.endswith(("input_mix/down", "input_mix/up")):
+                _assign_fp8(recipe, name)
+            else:
+                _assign(recipe, name, "bf16", method=cast_direct)
+    # The four fused rank-two projections carry most of the remaining bf16 bytes: 30 x 48 MB of
+    # GDN query_key_value_z, 30 x 16.8 MB of GDN output, 10 x 36 MB of QSA query_gate_key_value and
+    # 10 x 16.8 MB of QSA output. At FP8 they halve.
+    for name in model.parameters:
+        if name.endswith(("/gdn/query_key_value_z", "/gdn/output",
+                          "/attention/query_gate_key_value", "/attention/output")):
+            _assign_fp8(recipe, name)
     for name, parameter in model.parameters.items():
         if not name.startswith("text/layers/") or not parameter.projection:
             continue
@@ -183,7 +212,7 @@ def qwen4_35b_a3b(model, recipe, sources):
                           "/attention/query_norm", "/attention/key_norm",
                           "/attention/indexer/query_key", "/attention/indexer/query_norm",
                           "/attention/indexer/key_norm")):
-            continue   # already assigned above as BF16
+            continue   # assigned above (FP8 for the four projections, BF16 for the rest)
         if name.endswith(
             (
                 "/gdn/a_projection", "/gdn/b_projection",
