@@ -9,6 +9,7 @@
 
 #include <algorithm>
 #include <cstdio>
+#include <vector>
 #include <cstdlib>
 #include <cstring>
 #include <filesystem>
@@ -67,7 +68,11 @@ const artifact::InputFile* worker_direct_file(const std::string& path) {
 
 struct PleGatherPipeline::Slot {
     Slot(DeviceContext& device, std::size_t host_bytes, std::size_t dev_bytes)
-        : buffer(host_bytes), device_compressed(dev_bytes), completion(device), ordering(device) {}
+        : buffer(host_bytes),
+          device_compressed(dev_bytes),
+          completion(device),
+          ordering(device),
+          consumed(device) {}
 
     PinnedHostBuffer buffer;
     DeviceBuffer device_compressed;
@@ -77,6 +82,11 @@ struct PleGatherPipeline::Slot {
     // the transfer-stream copy can land before an in-flight memset (WAW) or before the previous
     // PLE layer has read the buffer (WAR).
     CudaCompletionEvent ordering;
+    // Marks the moment the dequantiser that reads `device_compressed` has finished on the compute
+    // stream. `completion` only says the H2D landed; without this a reused slot can have its
+    // device plane rewritten while the previous chunk's dequant is still draining, and the reader
+    // then sees a mix of the two chunks' bytes.
+    CudaCompletionEvent consumed;
     std::vector<std::future<void>> work;
     std::uint64_t generation = 0;
     SlotState state          = SlotState::Idle;
@@ -173,7 +183,7 @@ std::size_t PleGatherPipeline::acquire_slot() {
     for (std::size_t offset = 0; offset < slots_.size(); ++offset) {
         const std::size_t index = (next_slot_ + offset) % slots_.size();
         Slot& slot              = *slots_[index];
-        if (slot.state == SlotState::Copying && slot.completion.ready()) {
+        if (slot.state == SlotState::Copying && slot.completion.ready() && slot.consumed.ready()) {
             slot.state = SlotState::Idle;
         }
         if (slot.state == SlotState::Idle) {
@@ -215,6 +225,14 @@ PleGatherPipeline::prepare(std::span<const std::array<std::int64_t, 16>> global_
             std::span<std::byte>(base + codes_bytes, scales_bytes));
     }
 
+    if (std::getenv("NINFER_DEBUG_SAMPLE") != nullptr) {
+        const auto* cp = reinterpret_cast<const std::uint8_t*>(base);
+        const auto* sp = reinterpret_cast<const std::uint16_t*>(base + codes_bytes);
+        std::fprintf(stderr,
+                     "[ple-buf] tokens=%zu slot=%zu codes=%zu scales=%zu c0=%02x%02x%02x%02x s0=%04x\n",
+                     tokens, slot_index, codes_bytes, scales_bytes, cp[0], cp[1], cp[2], cp[3],
+                     static_cast<unsigned>(sp[0]));
+    }
     return Ticket(this, slot_index, slot.generation, tokens);
 }
 
@@ -251,6 +269,7 @@ void PleGatherPipeline::enqueue_copy(Ticket&& ticket, Tensor& output) {
     slot.completion.wait(device_.stream);
     flash_next_ple_dequant_launch(slot.device_compressed.p, output,
                                   static_cast<int>(ticket.tokens_), device_.stream);
+    slot.consumed.record(device_.stream);
     slot.state    = SlotState::Copying;
     ticket.owner_ = nullptr;
 }

@@ -154,6 +154,7 @@ void gather_ple_rows_compressed(const PleTableView& table,
     auto* codes_ptr  = reinterpret_cast<std::uint8_t*>(out_codes.data());
     auto* scales_ptr = reinterpret_cast<std::uint8_t*>(out_scales.data());
 
+    std::size_t dbg_row = 0;
     for (std::size_t t = 0; t < tokens; ++t) {
         for (std::size_t head = 0; head < 16; ++head) {
             const std::int64_t g_row = global_rows[t][head];
@@ -161,6 +162,16 @@ void gather_ple_rows_compressed(const PleTableView& table,
             const PleRowAddress addr  = locate_ple_row(static_cast<std::uint64_t>(g_row));
             const PleShardView& shard = table.shards[addr.shard];
             const std::size_t row_idx = t * 16 + head;
+
+            if (std::getenv("NINFER_DEBUG_SAMPLE") != nullptr && (dbg_row++ < 3 || row_idx + 1 == tokens * 16)) {
+                std::fprintf(stderr,
+                             "[ple-row] t=%zu head=%zu grow=%lld Shard=%zu Row=%zu shard_rows=%zu "
+                             "codes_have_rows=%zu row_in_range=%d\n",
+                             t, head, static_cast<long long>(g_row), addr.shard, addr.row,
+                             static_cast<std::size_t>(shard.rows),
+                             shard.codes.empty() ? 0 : shard.codes.size() / kCodesPerRow,
+                             addr.row < (shard.codes.empty() ? 0 : shard.codes.size() / kCodesPerRow));
+            }
 
             const std::size_t code_src_offset = addr.row * kCodesPerRow;
             std::memcpy(codes_ptr + row_idx * kCodesPerRow,
@@ -230,8 +241,12 @@ void gather_ple_rows_compressed_direct(const PleTableView& table, const PleDirec
                                        std::span<std::byte> out_codes,
                                        std::span<std::byte> out_scales) {
     const std::size_t tokens            = global_rows.size();
-    constexpr std::size_t kCodesPerRow  = 80;
-    constexpr std::size_t kScalesPerRow = 20;
+    // Per-row sizes of one PLE shard row. These were Flash-Next's (80 code bytes, 20 scale bytes
+    // for width 160); Qwen4's width is 128 -> 64 and 16. With the literals the direct path either
+    // read 16 bytes past every row or (because the caller sizes the planes from the geometry)
+    // refused the request with "PLE compressed gather output buffer is too small".
+    const std::size_t kCodesPerRow  = static_cast<std::size_t>(geometry::kPleWidth) / 2;
+    const std::size_t kScalesPerRow = static_cast<std::size_t>(geometry::kPleWidth) / 16;
     if (out_codes.size() < tokens * 16 * kCodesPerRow ||
         out_scales.size() < tokens * 16 * kScalesPerRow) {
         throw std::invalid_argument("PLE compressed gather output buffer is too small");

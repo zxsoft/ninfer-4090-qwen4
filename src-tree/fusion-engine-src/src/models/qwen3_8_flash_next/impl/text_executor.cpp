@@ -784,6 +784,19 @@ PendingRound FlashNextTextExecutor::execute_prefill_chunk(
             chunk_ple_indices[t] = ple_indices(ple_metadata_, temp_history, token_ids[t]);
             temp_history.commit(token_ids[t]);
         }
+        if (std::getenv("NINFER_DEBUG_SAMPLE") != nullptr) {
+            std::fprintf(stderr, "[ple-hist] first=%d n=%u prev=%lld prev2=%lld\n",
+                         static_cast<int>(first_token_index), num_tokens,
+                         static_cast<long long>(temp_history.previous_token()),
+                         static_cast<long long>(temp_history.second_previous_token()));
+            std::fprintf(stderr, "[ple-idx] first=%d n=%u idx0=%lld,%lld,%lld idx_last=%lld,%lld\n",
+                         static_cast<int>(first_token_index), num_tokens,
+                         static_cast<long long>(chunk_ple_indices[0][0]),
+                         static_cast<long long>(chunk_ple_indices[0][1]),
+                         static_cast<long long>(chunk_ple_indices[0][2]),
+                         static_cast<long long>(chunk_ple_indices[num_tokens - 1][0]),
+                         static_cast<long long>(chunk_ple_indices[num_tokens - 1][15]));
+        }
         auto ticket = ple_pipeline_.prepare(std::span(chunk_ple_indices));
         // Staging comes from the workspace through the same layout the capacity estimate uses.
         FlashNextPrefillChunkStaging staging = allocate_flash_next_prefill_chunk_staging(
@@ -794,6 +807,25 @@ PendingRound FlashNextTextExecutor::execute_prefill_chunk(
         Tensor& dev_mrope_positions = staging.mrope_positions;
         Tensor& embedding           = staging.embedding;
         ple_pipeline_.enqueue_copy(std::move(ticket), gathered_ple);
+        if (std::getenv("NINFER_DEBUG_SAMPLE") != nullptr) {
+            // Fingerprint right after the gather lands, i.e. BEFORE the core allocates its own
+            // workspace: if this is clean and the same tensor is garbage at layer 1, the staging
+            // buffer is being aliased by the core's arena.
+            const std::size_t n = static_cast<std::size_t>(gathered_ple.ne[0]) * gathered_ple.ne[1];
+            std::vector<std::uint16_t> host(n);
+            CUDA_CHECK(cudaMemcpyAsync(host.data(), gathered_ple.data, n * sizeof(std::uint16_t),
+                                       cudaMemcpyDeviceToHost, device_.stream));
+            CUDA_CHECK(cudaStreamSynchronize(device_.stream));
+            float lo = 0.0F, hi = 0.0F; std::size_t fin = 0, bad = 0;
+            for (std::size_t i = 0; i < n; ++i) {
+                const std::uint32_t bits = static_cast<std::uint32_t>(host[i]) << 16U;
+                float v = 0.0F; std::memcpy(&v, &bits, sizeof(v));
+                if (!std::isfinite(v)) { ++bad; continue; }
+                if (fin == 0) { lo = hi = v; } else { lo = std::min(lo, v); hi = std::max(hi, v); }
+                ++fin;
+            }
+            std::fprintf(stderr, "[ple-post] n=%u lo=%.3f hi=%.3f bad=%zu\n", num_tokens, lo, hi, bad);
+        }
 
         // 2. Upload chunk input metadata to the staging tensors
         std::vector<std::int32_t> host_indices(num_tokens);

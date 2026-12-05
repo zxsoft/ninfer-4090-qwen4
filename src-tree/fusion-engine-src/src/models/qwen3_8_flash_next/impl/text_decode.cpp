@@ -794,13 +794,17 @@ void flash_next_text_prefill_chunk(const TextModelView& model, const Tensor& emb
         // feeding the hidden state garbage". Qwen4 is trained with PLE, so a correct PLE must
         // hurt when removed; if the output gets clearly better without it, PLE is the defect.
         if (layer == 1 && std::getenv("NINFER_QWEN4_NO_PLE") == nullptr) {
+            debug_fingerprint(gathered_ple_embedding, "ple_gathered", layer, stream);
+            debug_fingerprint(round_ws.hyper_hidden, "hyper_before_ple", layer, stream);
             emit_state("ple_gathered", gathered_ple_embedding);
             flash_next_ple_prefill_chunk(round_ws.hyper_hidden, gathered_ple_embedding, model.ple,
                                          source_slot, destination_slot,
                                          state.ple_convolution_states, workspace,
                                          round_ws.ple_injection, stream);
+            debug_fingerprint(round_ws.ple_injection, "ple_injection", layer, stream);
             emit_state("ple_injection", round_ws.ple_injection);
             ops::residual_add(round_ws.ple_injection, round_ws.hyper_hidden, stream);
+            debug_fingerprint(round_ws.hyper_hidden, "hyper_after_ple", layer, stream);
             stage_ledger_record(stream, FlashNextStageId::PLE_Injection);
             emit_state("hyper_after_ple", round_ws.hyper_hidden);
         }

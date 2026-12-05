@@ -1,3 +1,54 @@
+## 第 236 轮：续 prefill 的 PLE 损坏 —— 收窄但**未修完**（诚实记录）
+
+### 做了什么
+
+1. **修掉一处确认的缺陷**：`gather_ple_rows_compressed_direct`（`NINFER_FLASH_NEXT_PLE_IO_DIRECT=1`
+   才走）里每行的 `kCodesPerRow=80 / kScalesPerRow=20` 写死成 Flash-Next 的宽度，
+   Qwen4 应为 64/16。修前该路径在 warmup 直接抛
+   `PLE compressed gather output buffer is too small`。**注意：这条路径修完仍有别的检查
+   失败，所以仍是"不支持的配置"**，只是不再因这种字面量而失败。
+2. **加了一处加固**：`PleGatherPipeline` 的 slot 复用原先只看 `completion.ready()`
+   （H2D 拷贝完成），没有等上一次的**解压**在计算流上跑完。新增 `consumed` 事件，
+   复用前一并检查。
+
+### 没做到的：续 prefill 的 PLE 仍然坏
+
+服务在**开前缀复用**时依旧崩（`Tokenizer::decode received negative token id -1`），
+必须继续用 `--no-prefix-reuse`。用探针把范围收窄到"压缩 gather → 解压"的交接，
+但没定位到最后一行。**已排除**（均有实测证据）：
+
+| 假设 | 证据 | 结论 |
+|---|---|---|
+| PLE 行索引越界 | `[ple-row]` 打印 shard/row/shard 行数，两块都 `row_in_range=1`，每个 shard 都是 1'250'028 行 | 排除 |
+| 续块的 lane history 没恢复 | `[ple-hist] first=30 prev=248068 prev2=198` = 真实前两个 prompt token | 排除 |
+| staging 被核函数的 arena 覆盖 | `[ple-post]` 在 gather 刚结束（核函数之前）读到的就已经是坏值 | 排除 |
+| 跨流排序（WAR/WAW） | 换成单流 H2D、以及硬 `cudaStreamSynchronize(transfer)`，都照样复现 | 排除 |
+| host/device 缓冲区不是同一块 | `[ple-buf]` 与 `[ple-dev]` 打印的 host/dev 地址完全一致 | 排除 |
+
+### 现在的关键矛盾（下一位从这接手）
+
+同一个 4-token 块：
+
+```
+[ple-buf] tokens=4 codes=4096 scales=1024 c0=88888888 s0=3c00
+          ^ 主机侧 gather 的结果：codes 全 0x88（4-bit 的"零"码），scale=0x3C00(=1.0)
+[ple-post] n=4 lo=-434176.000 hi=434176.000 bad=144
+          ^ 解压输出：8 × ~54272 —— 只有把 **code 字节当 fp16 scale 读** 才可能得到这个量级
+```
+
+即：解压器消费的字节**不是本次 gather 产出的字节**。而 30-token 块（另一个 slot）同样代码路径
+完全正常。所以嫌疑落在"复用 slot 时压缩平面的内容/指针"——但地址打印是一致的，
+单流与硬同步也无效，说明不是简单的排序或指针错位。
+
+**下一步建议（按性价比）**
+1. 在 `flash_next_ple_dequant_launch` 之前**同步**地把 `slot.device_compressed` 拷回主机打印
+   （注意要用 `cudaMemcpy` + 先 `cudaDeviceSynchronize`，否则像本轮 `[ple-dev]` 那样读到旧数据）。
+2. 或者干脆**绕开压缩路径**：prefill 块改用 decode 已经在用的 `gather_pinned`（BF16 直出），
+   那条路逐 token 验证过、是正确的。代价是 H2D 从 1280 B/token 涨到 4096 B/token。
+3. 在此之前，服务继续用 `--no-prefix-reuse`（本轮复验 12/12、之前 50/50，均无崩溃）。
+
+---
+
 ## 第 235 轮：ninfer-serve 的 NaN 定性 + 可用配置（服务已能跑）
 
 ### 定性：坏的是「检查点锚点之后续 prefill」
