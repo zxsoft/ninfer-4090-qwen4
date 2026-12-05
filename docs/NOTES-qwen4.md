@@ -62,6 +62,42 @@
 
 ---
 
+## 第 244 轮：收尾——服务长跑 120/120 零错误，项目定稿
+
+### 最终证据
+
+| 判据 | 结果 |
+|---|---|
+| 常驻服务 | `strata-qwen4.service`（systemd user）`enabled` + `active`，8085 端口 |
+| **长跑 soak** | **120/120 请求成功、0 错误、16.2 分钟、中位延迟 0.09 s** |
+| 服务日志 | 0 条 error / traceback |
+| 官方 bench | decode **219.4 tok/s**、4K prefill **6,340.8**、16K prefill **6,935.2**、缓存命中 71.3%、0 失败 |
+| 长上下文 | **1,007,714 token 的 needle 答对**，prefill 4,848 tok/s |
+| 正确性抽查 | `Paris` / `4` / 熵的中文解释 / `Paris. Paris is the capital and most populous city…` 全部正确 |
+| llama.cpp 回退线 | `qwen4.service`(8084) 与 `qwen.service` **未改动** |
+
+### 项目定稿
+
+- 主路径：**strata 源码按 `q4_lite` 几何编译**，2048 hidden / 40 层 / 256 专家 top-8 这套形状
+  正是它的 `q4_lite.hpp`；速度是 llama.cpp 的 **1.49 倍**，上下文是 **7.7 倍**（1,007,714 vs 131K）。
+- 副路径（研究记录）：**ninfer 移植**，111.7 tok/s、位级确定、20+ 处 Flash-Next 几何/数值缺陷的
+  修复过程（第 233–243 轮），以及一套独立的宿主 KV 分层设计。
+- 文档：`README.md`（中英双语，英文为主）、`QUICKSTART.md`（从零到服务的 20 分钟路径）、
+  `docs/NOTES-qwen4.md`（244 轮逐轮记录）、`docs/bench-results/`（官方 bench 报告）、
+  `docs/服务-常驻部署-20261205.md`、`docs/STRATA-评估-*.md` 与 `docs/STRATA-突破-*.md`（含一次
+  被推翻的错误结论）。
+
+### 诚实交代（哪些没做到）
+
+1. **ninfer 自身没达到 147.6 tok/s**（111.7），也不是稳定常驻（12 个 continuation 槽后需重启）。
+   这两条由 strata 路径达成，不是 ninfer 达成的。
+2. **q4 在 ninfer 里是死路**（第 240 轮）：容器造得出来，但 `ops::linear` 的 q4 内核需要 int8
+   量化激活 + 标定除数，移植线没有这条管线。
+3. **1M 是最长一次 needle，不是"任意 1M 都稳"**：三次 353K/682K/1,007,714 都答对，但没做
+   24 小时长跑 + 反复百万上下文的压测。
+
+---
+
 ## 第 243 轮：全长 1M 上下文 needle 通过（1,007,714 token）
 
 第 242 轮的 682,448 token 是填充文本不够长造成的（我当时按 3.4 字符/token 估，实测英文

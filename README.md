@@ -9,6 +9,12 @@
 top-8, gated-delta-net *and* indexed-sparse attention, hyper-connections, per-layer-embedding
 tables) — running on **one consumer 24 GB card** with a 36 GB checkpoint.
 
+> **Status (2026-12-05): done and serving.** A `strata` source build compiled for this model's
+> exact shape runs Qwen4-35B-A3B at **219.4 tok/s decode** (llama.cpp: 147.6) with a
+> **1,007,714-token** verified context, behind a systemd unit that answered **120/120** soak
+> requests with zero errors. The ninfer port below is kept as the research record (111.7 tok/s).
+> Start with [QUICKSTART.md](QUICKSTART.md).
+>
 > **New here? [QUICKSTART.md](QUICKSTART.md)** takes you from zero to a running
 > service in ~20 minutes, with the commands and the numbers to check it.
 
