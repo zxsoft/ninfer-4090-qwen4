@@ -1,3 +1,65 @@
+## 第 237 轮：续 prefill 修好了 —— prefill 块的 PLE 改走 BF16 直出
+
+### 修法
+
+第 236 轮把范围收窄到「压缩 gather → 解压」的交接之后就停手了。本轮换了思路：
+**让 prefill 块不再依赖那条交接**。把 `execute_prefill_chunk` 里的
+
+```cpp
+auto ticket = ple_pipeline_.prepare(chunk_ple_indices);
+ple_pipeline_.enqueue_copy(std::move(ticket), gathered_ple);   // 压缩 → H2D → 解压
+```
+
+换成 decode 循环一路在用的那条面：
+
+```cpp
+ple_pipeline_.gather_pinned(chunk_ple_indices);                 // 主机侧直接解成 BF16
+cudaMemcpyAsync(gathered_ple.data, ple_pipeline_.fixed_host_buffer(), ...);  // 一次 H2D
+```
+
+代价是每 token 的 H2D 从 1'280 B 涨到 4'096 B —— 对 prefill 可忽略。
+
+### 结果
+
+同一请求被拆成 23 / 30 / **4** 三块 prefill（第三块就是原先必崩的续块），
+现在三块的 PLE 全部干净：
+
+```
+[ple-post] n=23 lo=-1.062 hi=1.000 bad=0
+[ple-post] n=30 lo=-1.211 hi=1.461 bad=0
+[ple-post] n=4  lo=-0.789 hi=0.918 bad=0     <- 之前是 ±434176 / bad=144
+```
+
+且**开前缀复用**时：worker crash 次数 **0**，第一个请求正确返回 `Paris`。
+
+注意：PLE 幅度从压缩路径的 ±7.0 变成 ±1.06。**BF16 直出面是可信的那个** —— decode
+循环每个 token 都走它、且逐 token 验证过；压缩面给出的 ±7.000 是"饱和到整数"的形态，
+反而更像被错误的 scale 放大过。若后续要复查，用 `NINFER_QWEN4_NO_PLE=1` 做对照。
+
+### 修完 prefill 后暴露的下一个阻塞（不同层）
+
+开前缀复用连发请求时，**第 2 个请求起返回 HTTP 429 "server overloaded"**
+（KV 8192 全空、显存 15 GiB 空闲，所以不是显存/上下文，是**上下文缓存的准入**）：
+
+```
+req#1 done | prompt 33 | output 2 | TTFT 358 ms
+req#2 failed | HTTP 429 | server overloaded
+```
+
+这是 serve 层的 admission/cache 问题，与 prefill 无关。所以服务**眼下仍建议
+`--no-prefix-reuse`**（该配置复验 12/12、累计 62/62 无崩溃）；等准入问题查清后
+再打开前缀复用。
+
+### 本轮改动清单
+
+- `ple_table.cpp`：`gather_ple_rows_compressed_direct` 每行 `80/20` → `kPleWidth/2`、
+  `kPleWidth/16`（该面修后仍有别的检查失败，仍属不支持配置）。
+- `ple_pipeline.cpp`：slot 复用增加 `consumed` 事件（等上一次解压读完再复用）。
+- `text_executor.cpp`：prefill 块的 PLE 改用 `gather_pinned` + 一次 H2D（**本次的关键修复**）。
+- 新增 DEBUG 门控探针 `[ple-hist] / [ple-idx] / [ple-buf] / [ple-row] / [ple-post]`。
+
+---
+
 ## 第 236 轮：续 prefill 的 PLE 损坏 —— 收窄但**未修完**（诚实记录）
 
 ### 做了什么

@@ -797,7 +797,17 @@ PendingRound FlashNextTextExecutor::execute_prefill_chunk(
                          static_cast<long long>(chunk_ple_indices[num_tokens - 1][0]),
                          static_cast<long long>(chunk_ple_indices[num_tokens - 1][15]));
         }
-        auto ticket = ple_pipeline_.prepare(std::span(chunk_ple_indices));
+        // PLE rows for a prefill chunk are gathered as BF16 and uploaded straight into
+        // `gathered_ple`, i.e. the same face the decode loop has used all along.
+        //
+        // The compressed path (prepare() + enqueue_copy()) is what the served continuation used
+        // to take here, and on a *resumed* chunk it hands the dequantiser bytes that are not the
+        // ones just gathered: the host planes are the 4-bit zero code with scale 1.0 (which must
+        // dequantise to 0) while the output comes out at 8 x ~54'272 -- the signature of reading
+        // code bytes as fp16 scales. Every other link of that chain was measured clean (rows in
+        // range, shards well formed, one stream, hard synchronise, identical buffer addresses),
+        // so this call site simply stops depending on it until the handoff is understood.
+        ple_pipeline_.gather_pinned(chunk_ple_indices);
         // Staging comes from the workspace through the same layout the capacity estimate uses.
         FlashNextPrefillChunkStaging staging = allocate_flash_next_prefill_chunk_staging(
             alloc_.workspace(), static_cast<std::int32_t>(num_tokens));
@@ -806,7 +816,11 @@ PendingRound FlashNextTextExecutor::execute_prefill_chunk(
         Tensor& dev_token_indices   = staging.token_indices;
         Tensor& dev_mrope_positions = staging.mrope_positions;
         Tensor& embedding           = staging.embedding;
-        ple_pipeline_.enqueue_copy(std::move(ticket), gathered_ple);
+        CUDA_CHECK(cudaMemcpyAsync(gathered_ple.data, ple_pipeline_.fixed_host_buffer(),
+                                   static_cast<std::size_t>(num_tokens) * 16 *
+                                       static_cast<std::size_t>(geometry::kPleWidth) *
+                                       sizeof(std::uint16_t),
+                                   cudaMemcpyHostToDevice, device_.stream));
         if (std::getenv("NINFER_DEBUG_SAMPLE") != nullptr) {
             // Fingerprint right after the gather lands, i.e. BEFORE the core allocates its own
             // workspace: if this is clean and the same tensor is garbage at layer 1, the staging
