@@ -1,3 +1,67 @@
+## 第 234 轮：量化构成、吞吐实测，以及 ninfer-serve 的独立缺陷
+
+### 容器的量化构成（34.08 GiB，等效 5.27 bit/元素）
+
+| 格式 | 张量 | 元素数 | 元素占比 | 字节 | 实际 bpw | 用在哪 |
+|---|---:|---:|---:|---:|---:|---|
+| `nvfp4` | 80 | 32,212,254,720 | 58.02% | 17.3 GiB | 4.50 | 路由专家 bank（40 层 × 2） |
+| `u4z8g16_f16` | 128 | 20,480,458,752 | 36.89% | 12.2 GiB | 5.00 | PLE 分片（128 片） |
+| `bf16` | 811 | 2,825,352,320 | 5.09% | 5.4 GiB | 16.00 | 词嵌入/输出头/注意力/GDN/hyper/共享专家 |
+| `int64` | 3 | 35 | 0.00% | — | 64.00 | PLE 索引元数据 |
+
+即**不是"一个 4bit 版本"**，而是混合精度：按元素数 95% 是 4–5 bit，但计算密集的小张量是 bf16。
+
+### 吞吐实测（同一 prompt、同一生成长度 72 token）
+
+| 配置 | tok/s |
+|---|---:|
+| 基线（64 slots，页表映射专家 bank） | 37.2 |
+| `EXPERTS_PIN=1`（bank 固定到 pinned 内存） | 40.0 |
+| `EXPERTS_SLOTS=128` | 40.5 |
+| **`EXPERTS_PIN=1` + `EXPERTS_SLOTS=128`** | **51.6** |
+| `EXPERTS_SLOTS=160` / `192` | 48.9 / 46.7（回退） |
+| llama.cpp + Qwen4-35B-A3B-UD-IQ4_XS（同机同负载） | **147.6** |
+
+**即当前比 llama.cpp 慢 2.9 倍。**
+
+### 慢在哪（这不是"再调调参"能补的）
+
+- 每个 decode token 有 **48 次 host 同步**（`stage_profile: syncs=48 sync_host_ms≈19.3
+  host_decision_ms≈8.7`）= 约 28 ms/token。这是 host 分层专家暂存的**设计成本**：
+  每层一次 `cudaStreamSynchronize`。
+- 因此也**无法用 CUDA Graph**（引擎明确拒绝：host staging 不能进 graph capture）。
+- 专家常驻显存需要 22.1 GiB，而卡上可用 22.2 GiB → `cudaMalloc` 仍失败，
+  所以"不用 staging"这条根治路在本卡不通。
+- 4090(sm_89) 没有 FP4 张量核心：4-bit 只省带宽不省算力，专家还要解码。
+
+结论：**在同一张 24 GB 卡上，本引擎目前不是 llama.cpp 的吞吐替代品。**
+要翻盘得让全部专家驻留（≥32 GB 显存），那样才能去掉每层同步并开 graph。
+它的价值现阶段在于"正确的移植目标 + 可逐层验证的实现"。
+
+### ninfer-serve 的独立缺陷（HTTP 服务当前不可用）
+
+`ninfer-serve` 能起、`/health` 与 `/v1/models` 正常，但**第一个请求必崩**：
+
+```
+worker crash: Tokenizer::decode received negative token id -1
+```
+
+逐层日志显示：第 38 层（最后一个 GDN 层）起，8192 宽的张量**恰好一半（4096）变成
+非有限**；到 final mixer 输入全 NaN（`[mixdbg] input n=8192 bad=8192`，`[sample] ...
+bad=248320 finite=0`），采样器拿不到候选 → -1。
+同一个 prompt、同一套权重、同一份 env，用 `apps/ninfer` 一次性调用**完全正常**
+（跑 100+ token 无误）。所以这是 serve 路径（预热 + generation service + 请求
+编排）里的问题，不是模型数学。
+
+已排除：thinking 模板（`--no-thinking` 同样崩）、采样参数（显式 `temperature 0 /
+top_k 0 / top_p 1` 同样崩）、`--kv-capacity 2048` 显式、主机检查点关闭
+（`--host-state-slots 0 --host-kv-mib 0`）、GDN 的两条路线（`NINFER_GDN_TWO_STAGE=0/1`
+在 CLI 下都正确）。下一步从 `GenerationService::warmup()` 之后复用的 lane/state
+入手——"恰好一半"很像是 4 条 hyper 流里有 2 条用了未初始化/过期的一侧。
+在此修复前**不要把它挂成常驻服务**。
+
+---
+
 ## 第 233 轮（接手轮）：**目标达成** —— 换判据后一次揪出 12 处缺陷，模型跑通
 
 ### 结论先行
