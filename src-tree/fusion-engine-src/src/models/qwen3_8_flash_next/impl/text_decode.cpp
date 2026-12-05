@@ -118,7 +118,8 @@ void debug_fingerprint(const Tensor& tensor, const char* label, std::size_t laye
         if (finite == 0) { lo = hi = value; } else { lo = std::min(lo, value); hi = std::max(hi, value); }
         ++finite;
     }
-    std::fprintf(stderr, "[out] %s layer=%zu lo=%.3f hi=%.3f bad=%zu\n", label, layer, lo, hi, bad);
+    std::fprintf(stderr, "[out] %s layer=%zu ne=(%d,%d) lo=%.3f hi=%.3f bad=%zu\n", label, layer,
+                 tensor.ne[0], tensor.ne[1], lo, hi, bad);
     if (!want_dump) { return; }
     char stem[256];
     std::snprintf(stem, sizeof(stem), "%s/%s_L%03zu", dump_dir, label, layer);

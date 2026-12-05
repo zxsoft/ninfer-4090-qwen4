@@ -1,3 +1,65 @@
+## 第 235 轮：ninfer-serve 的 NaN 定性 + 可用配置（服务已能跑）
+
+### 定性：坏的是「检查点锚点之后续 prefill」
+
+带前缀缓存（默认开）时，日志里能看到一个 34 token 的 prompt 被拆成
+**两次 prefill**：
+
+```
+[pre-prepare] done tokens=30      <- 到检查点锚点
+[pre-prepare] done tokens=4       <- 从锚点续 prefill
+-> 第 0 层起 bad 从 0 变 4096，final mixer 全 NaN，采样器拿不到候选 -> token -1
+```
+
+即**「存检查点 → 恢复 → 接着 prefill」这条路径对 Qwen4 是坏的**（恢复出来的
+recurrent 状态有误；注意 `ne=(2048,4)` 那次 4-token 调用里 `bad` 从 layer 0 就已经
+是 4096，不是"最后一层 GDN"的问题）。一次性 CLI 不走锚点、prompt 一次 prefill 完，
+所以 CLI 从来不出这个错。
+
+第一次定位时的一个坑：我先看到"4-token 批"，误以为是投机解码；`[spec] backend=none`
+否掉了它。真正的线索是 `[pre-prepare] done tokens=30` 紧跟 `tokens=4`。
+
+### 可用配置（已验证）
+
+```bash
+NINFER_FLASH_NEXT_DISABLE_MTP=1 NINFER_LINEAR_ROUTES=legacy \
+NINFER_FLASH_NEXT_EXPERTS_HOST=1 NINFER_FLASH_NEXT_EXPERTS_PIN=1 \
+NINFER_FLASH_NEXT_EXPERTS_SLOTS=128 \
+  apps/ninfer-serve ~/models/qwen4-self.ninfer --no-cuda-graph \
+    --host 127.0.0.1 --port 8084 --max-context 8192 \
+    --no-prefix-reuse --no-thinking --model-id qwen4-35b-a3b
+```
+
+- `--no-prefix-reuse`：**必须**。关掉锚点/前缀复用，prompt 恢复成一次 prefill。
+  代价是跨请求的 KV/状态复用没了（重复前缀不再省 TTFT）。
+- `--no-thinking`：**建议**。开着思考时模型的全部 `max_tokens` 预算都会花在
+  `reasoning_content` 上，`content` 返回空串（实测 24/48/260 token 预算全部如此）。
+  要么关思考，要么给足预算。
+- 稳定性：连续请求 **50/50 通过、0 次 worker crash**（20 + 30 两次 soak，prompt 变化）。
+  期间见过 1 次崩溃，当时另有服务实例残留占着显存，怀疑是争用而非逻辑错。
+
+### 实测（服务自报）
+
+```
+prompt 35 tok -> 2 tok：prefill 172 tok/s，解码 42.0 tok/s，TTFT 204 ms
+```
+
+### 已验证的边界
+
+- `--max-context 8192` + 551 token prompt：正确（`active_blocks` 仍封顶 512，
+  所以走的还是已验证的 dense 分支；稀疏 TopK 分支仍未真正被跑到）。
+- 多轮对话、streaming、中文长回答均正常。
+
+### 仍未做
+
+1. **根因修复**：让「从检查点续 prefill」在有前缀复用时也正确（这样能恢复跨请求
+   复用）。怀疑点在 recurrent 状态快照（GDN conv/ssm + PLE conv 的槽位内容）
+   与 Qwen4 几何不一致。
+2. 稀疏索引器分支（`active_blocks > 512`）尚未被真实跑到，也未验证。
+3. 服务化后仍受同一个吞吐天花板限制（host 专家分层，见第 234 轮）。
+
+---
+
 ## 第 234 轮：量化构成、吞吐实测，以及 ninfer-serve 的独立缺陷
 
 ### 容器的量化构成（34.08 GiB，等效 5.27 bit/元素）
