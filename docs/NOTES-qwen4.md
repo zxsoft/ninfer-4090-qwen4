@@ -88,8 +88,21 @@ NINFER_FLASH_NEXT_EXPERTS_HOST=1 \
 
 ### 门禁脚本
 
-`q4-gate.sh`（本会话工作目录）把三件事固化成回归闸：确定性、5 条事实问答、
-吞吐斜率。修复后三项全绿。
+`verify/qwen4-gate.sh` 把三件事固化成回归闸：确定性、5 条事实问答、吞吐斜率。
+修复后三项全绿（`bash verify/qwen4-gate.sh 3 6`）。`verify/qwen4-weightcheck.py`
+把容器权重与 HF safetensors 逐字节比，转换器改了之后先跑它。
+
+### CUDA Graph 当前不可用（已确认原因）
+
+```
+FlashNextTextExecutor: capture failed for B=1 bucket=0 blocks=512:
+Flash-Next host-tiered expert staging cannot run inside a CUDA graph capture:
+run with --no-cuda-graph, or keep the expert banks resident on the device
+```
+
+即 `--no-cuda-graph` 是**必需项**，不是调试偏好：host 分层的专家暂存无法被
+graph 捕获。想用 graph 必须让专家常驻显存（24 GB 装不下 63 GiB 全量，只能靠
+更小的池或更强的量化）。
 
 ### 仍未做（下一步建议）
 
