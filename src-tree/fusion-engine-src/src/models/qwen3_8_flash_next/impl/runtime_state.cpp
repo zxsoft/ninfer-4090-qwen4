@@ -381,7 +381,12 @@ void FlashNextRuntimeAllocation::zero_slot(std::uint32_t slot_index, cudaStream_
         CUDA_CHECK(cudaMemsetAsync(conv_p, 0, static_cast<std::size_t>(geometry::kGdnInQkv) * 3ULL * sizeof(std::uint16_t), stream));
 
         const std::size_t ssm_elem_size = dtype_size(state_view_.gdn_ssm_states[i].dtype);
-        const std::size_t ssm_slot_bytes = 128ULL * 128ULL * 48ULL * ssm_elem_size;
+        // head_dim^2 * value_heads: this was pinned to Flash-Next's 48 value heads, so on Qwen4
+        // (32) every zero_slot call wiped 128*128*16 elements past the slot's region -- an
+        // out-of-bounds write that only shows up as a later kernel's IllegalAddress.
+        const std::size_t ssm_slot_bytes = 128ULL * 128ULL *
+                                           static_cast<std::size_t>(geometry::kGdnValueHeads) *
+                                           ssm_elem_size;
         auto* ssm_p = static_cast<std::byte*>(state_view_.gdn_ssm_states[i].data) +
                       slot_index * ssm_slot_bytes;
         CUDA_CHECK(cudaMemsetAsync(ssm_p, 0, ssm_slot_bytes, stream));
