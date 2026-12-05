@@ -907,7 +907,11 @@ PendingRound FlashNextTextExecutor::execute_prefill_chunk(
         // The prefill's hyper hidden lives in the scoped workspace arena, so it must be exported
         // into the round tensor the speculative draft head reads; otherwise the first draft of
         // every request runs on the previous round's leftovers.
-        Tensor hyper_hidden(alloc_.round_tensors().hyper_hidden.data, DType::BF16, {10'240, 1});
+        // The exported pre-final-mixer hidden is one column of the four hyper streams, i.e. kConcat
+        // wide. This declared 10'240 (Flash-Next) against a buffer the runtime allocates at kConcat,
+        // which is what made the prefill-side copy's over-write look legal.
+        Tensor hyper_hidden(alloc_.round_tensors().hyper_hidden.data, DType::BF16,
+                            {geometry::kConcat, 1});
         flash_next_text_prefill_chunk(
             model_, embedding, dev_token_indices, dev_mrope_positions,
             static_cast<std::int32_t>(lane), initial_active_slot, initial_standby_slot,

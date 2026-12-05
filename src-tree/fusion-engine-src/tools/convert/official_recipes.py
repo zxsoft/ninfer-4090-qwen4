@@ -131,6 +131,10 @@ def qwen3_6_35b_a3b(model, recipe, sources):
     # The engine binds the embedding and the head in BF16 (they are its only full-vocabulary
     # matrices); keep them unquantized so the descriptor matches what the target asks for.
     _assign(recipe, "text/token_embedding", "bf16", method=cast_direct)
+    # The output head stays BF16 in the artifact. FP8 is not an option here: the engine's FP8 linear
+    # rejects this shape outright (`fp8 linear: unsupported shape n=248320 k=2048 table=standard`),
+    # which surfaced as a failed decode-graph capture. Its device footprint is instead brought down
+    # at LOAD time with `--lm-head-q4` / `--lm-head-q6`, routes the engine does support.
     _assign(recipe, "text/output_head", "bf16", method=cast_direct)
     for name, parameter in model.parameters.items():
         if not name.startswith("text/layers/") or not parameter.projection:
@@ -178,7 +182,16 @@ def qwen4_35b_a3b(model, recipe, sources):
     # the whole non-expert bf16 set is 5.26 GiB and has to come down to about 2.6 GiB.
     # `_assign` falls back to `cast_direct` for any format outside the q4..q8 family, so the FP8
     # method has to be named explicitly or the tensor would be written uncompressed.
-    _assign_fp8(recipe, "text/token_embedding")
+    # The embedding and the output head stay BF16: `ops::embedding` only decodes the
+    # `fp8_e4m3fn_row_bf16` scale spelling (not the F32 one this recipe must emit for the engine's
+    # validators) and the head is materialised through `bf16_weight()`, so an FP8 object there is
+    # read as BF16 bytes -- measured as an embedding whose values reach 1e38 and logits that are all
+    # exactly zero. 0.97 GiB is the price of not rewriting those two paths today.
+    _assign(recipe, "text/token_embedding", "bf16", method=cast_direct)
+    # The output head DOES go to FP8: `ops::linear` consumes the F32-scale qtype, and
+    # `materialized.cpp` now materialises the head in whatever format the artifact declares
+    # (it used to force BF16 over FP8 bytes: ~1e38 reads, logits of exactly zero). Its
+    # 0.49 GiB is what leaves room for the engine runtime reservation beside a fully
     _assign_fp8(recipe, "text/output_head")
     # a_log / dt_bias carry no projection inputs, so the loop below skips them and they would keep
     # the checkpoint's fp32 dtype -- while `bind_gdn` looks their declared format up through
@@ -193,10 +206,9 @@ def qwen4_35b_a3b(model, recipe, sources):
         if "hyper_connection/" in name:
             # Only the two rank-two mixers are worth quantising (~0.64 GiB across the model).
             # `norm` is rank one (FP8 row scales need a matrix) and `block_inject` is four rows.
-            if name.endswith(("input_mix/down", "input_mix/up")):
-                _assign_fp8(recipe, name)
-            else:
-                _assign(recipe, name, "bf16", method=cast_direct)
+            # The hyper-connection kernels read these through `static_cast<const __nv_bfloat16*>`,
+            # so they must stay BF16; there is no FP8 route for them.
+            _assign(recipe, name, "bf16", method=cast_direct)
     # The four fused rank-two projections carry most of the remaining bf16 bytes: 30 x 48 MB of
     # GDN query_key_value_z, 30 x 16.8 MB of GDN output, 10 x 36 MB of QSA query_gate_key_value and
     # 10 x 16.8 MB of QSA output. At FP8 they halve.

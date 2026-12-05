@@ -151,27 +151,52 @@ public:
     plan(Program& program, const PreparedPrompt& prompt,
          const ContextMachineCostModel& /*machine_cost*/,
          std::span<const CandidateInput> candidates, std::uint32_t root_candidate_index,
-         PressureInputsFn&& pressure_inputs, LogicalGoalFn&& logical_goal,
+         PressureInputsFn&& /*pressure_inputs*/, LogicalGoalFn&& logical_goal,
          FinalScheduleFn&& /*final_schedule*/, Clock::time_point /*planning_started*/,
          PlanningAllowance /*allowance*/ = {}) {
         if (const char* diag_text = std::getenv("NINFER_KV_DIAG_PLAN"); diag_text != nullptr && diag_text[0] != (char)0 && std::strtol(diag_text, nullptr, 10) > 0) { std::fprintf(stderr, "[diag] np-planner-enter cand=%zu\n", candidates.size()); }
         if (candidates.empty() || root_candidate_index >= candidates.size()) { return std::nullopt; }
-        const CandidateInput& root = candidates[root_candidate_index];
-        if (root.candidate == nullptr) { return std::nullopt; }
-        // The one narrow exception to the refusal above: a request with NOTHING TO SEARCH. With no
-        // catalogued owners and no checkpoint policies there is no optional search to skip, so the
-        // identity plan is not a shortcut -- it is the complete plan, and refusing it was wrong.
-        // `pressure_inputs` is documented as callable at most once (`resource_manager.h:2566-2570`);
-        // that holds here because this planner asks exactly once and has no later caller.
-        const PressureInputs inputs = pressure_inputs();
-        if (!inputs.private_owners.empty() || !inputs.shared_owners.empty() ||
-            !inputs.checkpoint_policy.empty()) {
-            return std::nullopt;
+        // What this planner may do without a recency ladder: anything that lands with ZERO
+        // eviction. `MaterializationPhysicalStatus::Feasible` is exactly that predicate -- the model
+        // computed it from the free lists only, assuming nothing is given up (`program.cpp`,
+        // `inspect_admission`) -- so no owner is ever sacrificed here and the missing ladder cannot
+        // matter.
+        //
+        // What it may NOT do is refuse everything as soon as the catalog is non-empty. That is what
+        // it did before: `pressure_inputs()` is non-empty as soon as ONE published continuation
+        // exists, so the second request of a served process was refused unconditionally -- measured
+        // as "the first request is 200, every later one 429", independent of pool size, of whether
+        // the prompt even shared a prefix, and of whether the root candidate itself was feasible.
+        // The ladder is for choosing what to sacrifice; it is not needed to pick among candidates
+        // that sacrifice nothing.
+        //
+        // Among the feasible ones, prefer the most prompt reuse (a prefix hit costs strictly less
+        // machine work and is what makes prefix caching worth having); ties keep the earliest
+        // candidate, which is root-first.
+        std::optional<std::size_t> chosen_index;
+        std::optional<LogicalGoal> goal;
+        std::uint32_t chosen_reuse = 0;
+        for (std::size_t index = 0; index < candidates.size(); ++index) {
+            const CandidateInput& input = candidates[index];
+            if (input.candidate == nullptr) { continue; }
+            const auto& identity = input.candidate->identity_assessment();
+            if (identity.physical_status != MaterializationPhysicalStatus::Feasible) { continue; }
+            std::optional<LogicalGoal> candidate_goal = logical_goal(
+                input.id, identity.source_mode, std::span<const PressureOwnerOutcome>{});
+            if (!candidate_goal) { continue; }
+            const std::uint32_t reuse = identity.machine_work.reused_prompt_tokens;
+            if (!chosen_index || reuse > chosen_reuse) {
+                chosen_index = index;
+                goal         = candidate_goal;
+                chosen_reuse = reuse;
+            }
         }
-        const std::optional<LogicalGoal> goal =
-            logical_goal(root.id, PrivateSourceMode::ConsumeToActive,
-                         std::span<const PressureOwnerOutcome>{});
-        if (!goal) { return std::nullopt; }
+        // Nothing lands without evicting somebody: that is the pressure decision this contract does
+        // not declare, so keep refusing (unchanged from before).
+        if (!chosen_index) { return std::nullopt; }
+        const CandidateInput& selected = candidates[*chosen_index];
+        const PrivateSourceMode source_mode =
+            selected.candidate->identity_assessment().source_mode;
         // `prompt` is passed through because sealing needs it whether or not it reads it, and the
         // final schedule intent is deliberately left empty: `Program::seal_identity` takes both the
         // prompt and the intent unnamed (program.cpp:1643-1644), so the shared-frontier pricing the
@@ -179,19 +204,19 @@ public:
         // this path -- which is also why the ported `shared_capture_split_prefill_work` stub cannot
         // make this placement silently cheap.
         std::optional<ResourcePlan> sealed =
-            program.seal_identity(*root.candidate, prompt, FinalScheduleIntent{});
+            program.seal_identity(*selected.candidate, prompt, FinalScheduleIntent{});
         if (!sealed) { return std::nullopt; }
         Result result;
         result.plan             = std::move(*sealed);
-        result.candidate        = root.id;
+        result.candidate        = selected.id;
         result.publication_slot = goal->publication_slot;
-        result.source_mode      = PrivateSourceMode::ConsumeToActive;
+        result.source_mode      = source_mode;
         // `owner_outcomes` and `checkpoint_outcomes` stay empty and `diagnostics` keeps its default
         // stop reason (`NoPressure`, a member of the planner's own set) -- both are this class's
         // documented honest values, and neither is reachable on a request with nothing to search.
         if (std::getenv("NINFER_FLASH_NEXT_TRACE_ADMISSION") != nullptr) {
             std::fprintf(stderr, "[no-pressure] identity sealed cand=%u slot=%u intent=unused\n",
-                         root.id.value, goal->publication_slot);
+                         selected.id.value, goal->publication_slot);
         }
         return result;
     }

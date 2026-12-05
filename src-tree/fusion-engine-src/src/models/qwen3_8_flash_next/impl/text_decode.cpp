@@ -241,7 +241,7 @@ std::size_t flash_next_text_prefill_workspace_capacity_bytes(std::int32_t maximu
         auto scope = layout.scope();
         (void)allocate_flash_next_gdn_workspace(layout, tokens);
         const std::size_t gdn_op_ws =
-            ops::gated_delta_net_workspace_capacity_bytes(16, 48, true, tokens, tokens);
+            ops::gated_delta_net_workspace_capacity_bytes(geometry::kGdnKeyHeads, geometry::kGdnValueHeads, true, tokens, tokens);
         layout.alloc_bytes(gdn_op_ws, 256);
     }
     {
@@ -1083,9 +1083,15 @@ void flash_next_text_prefill_chunk(const TextModelView& model, const Tensor& emb
     // round_ws lives in the scoped arena, so without this copy the first draft of every request
     // reads whatever the previous request (or the graph warm-up) left in round_tensors().
     if (out_hyper_hidden != nullptr && out_hyper_hidden->data != nullptr) {
+        // Same defect the decode route above already had fixed: this byte count was Flash-Next's
+        // 10'240, so on Qwen4 the copy ran 2'048 elements past BOTH buffers -- over-reading the
+        // tail of the scoped workspace and over-writing the first 4 KB of `logits`, which happened
+        // to be harmless only because the output-head GEMM rewrites logits a few lines later.
+        const std::size_t hidden_bytes = static_cast<std::size_t>(geometry::kConcat) *
+                                         static_cast<std::size_t>(last_hidden.ne[1]) *
+                                         sizeof(std::uint16_t);
         CUDA_CHECK(cudaMemcpyAsync(out_hyper_hidden->data, last_hidden.data,
-                                   10'240ULL * sizeof(std::uint16_t), cudaMemcpyDeviceToDevice,
-                                   stream));
+                                   hidden_bytes, cudaMemcpyDeviceToDevice, stream));
     }
     if (std::getenv("NINFER_DEBUG_SAMPLE") != nullptr) {
         std::fprintf(stderr, "[mixer] norm=(%d,%d,%d) down=(%d,%d) up=(%d,%d)\n",

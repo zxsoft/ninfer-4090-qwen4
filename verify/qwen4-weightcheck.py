@@ -39,12 +39,42 @@ def container_tensor(fh, manifest, base, binding):
     obj = {o["id"]: o for o in manifest["objects"]}.get(oid)
     if obj is None:
         return None, f"object {oid} missing"
-    if obj.get("format") != "bf16":
-        return None, f"format {obj.get('format')} (only bf16 compared)"
+    fmt = obj.get("format")
     fh.seek(base + obj["offset"])
-    raw = np.frombuffer(fh.read(obj["bytes"]), dtype=BF16)
-    return bf16_to_f32(raw).reshape(obj["shape"]), None
+    blob = fh.read(obj["bytes"])
+    if fmt == "bf16":
+        raw = np.frombuffer(blob, dtype=BF16)
+        return bf16_to_f32(raw).reshape(obj["shape"]), None
+    if fmt == "fp8_e4m3fn_row_f32":
+        # Row-scaled FP8, row_scale_v1 geometry: [n*k code bytes][pad to 256][n * 4-byte scales].
+        # The comparison target is the bf16 checkpoint, so the expected error is the FP8 rounding
+        # error on a bf16-grid row scale, not zero.
+        rows, cols = obj["shape"][0], int(np.prod(obj["shape"][1:]))
+        code_bytes = rows * cols
+        scale_offset = (code_bytes + 255) // 256 * 256
+        codes = np.frombuffer(blob[:code_bytes], dtype=np.uint8)
+        scales = np.frombuffer(blob[scale_offset:scale_offset + rows * 4], dtype="<f4")
+        return fp8_rows_to_f32(codes, scales, rows, cols).reshape(obj["shape"]), None
+    return None, f"format {fmt} (not compared)"
 
+
+
+def fp8_rows_to_f32(codes_u8, scales_f32, rows, cols):
+    """Decode E4M3FN code bytes with one F32 row scale each.
+
+    Done arithmetically rather than through torch so this checker keeps its numpy-only deps: the
+    format has 1 sign, 4 exponent and 3 mantissa bits, bias 7, no infinities (e4m3fn) and subnormals
+    for exponent 0.
+    """
+    bits = codes_u8.astype(np.int32)
+    sign = np.where((bits >> 7) & 1, -1.0, 1.0).astype(np.float32)
+    expo = (bits >> 3) & 0xF
+    mant = bits & 0x7
+    normal = (1.0 + mant / 8.0) * np.power(2.0, expo.astype(np.float32) - 7.0)
+    subnormal = (mant / 8.0) * np.power(2.0, -6.0)
+    values = np.where(expo == 0, subnormal, normal) * sign
+    values = values.astype(np.float32).reshape(rows, cols)
+    return values * scales_f32.astype(np.float32)[:, None]
 
 def hf_index(hf_dir, shards):
     """name -> (shard, absolute data offset, shape, dtype)"""
@@ -144,10 +174,15 @@ def main():
                 print(f"SHAPE {binding}: container {mine.shape} vs HF {ref.shape}")
                 failures += 1
                 continue
+            binding_is_fp8 = bool(manifest["bindings"][binding]) and \
+                {o["id"]: o for o in manifest["objects"]}[
+                    manifest["bindings"][binding]["object"]].get("format", "").startswith("fp8")
             diff = np.abs(mine - ref)
             denom = np.abs(ref).max() + 1e-9
             rel = float(diff.max() / denom)
-            ok = rel < 1e-2
+            # bf16 artifacts must match the checkpoint exactly; FP8 is a quantisation, so the bar
+            # is a relative error consistent with 3 mantissa bits (~6e-2 worst case per element).
+            ok = rel < (6e-2 if binding_is_fp8 else 1e-2)
             tag = "OK  " if ok else "BAD "
             if not ok:
                 failures += 1

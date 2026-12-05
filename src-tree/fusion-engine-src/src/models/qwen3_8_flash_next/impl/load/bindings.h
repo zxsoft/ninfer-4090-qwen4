@@ -156,6 +156,11 @@ struct BindingPlan {
     std::array<TextLayerPlan, kTextLayers> text_layers;
     PlePlan ple;
     artifact::ObjectHandle output_head;
+    // Numeric representation the artifact declares for the head. `materialized.cpp` cannot ask the
+    // binder again, and it used to materialise every head through `bf16_weight()` -- which reads an
+    // FP8 object's code bytes as bf16, i.e. logits of exactly zero. Carrying the resolved format
+    // here is what lets an FP8 head actually load as FP8 (0.49 GiB of the device budget).
+    NumericFormat output_head_format = NumericFormat::BF16;
     HyperMixerPlan final_mixer;
     MtpPlan mtp;
     VisionPlan vision;

@@ -147,8 +147,8 @@ compute_fixed_base_bytes(const FlashNextRuntimeConfig& config, std::uint32_t res
     // `unsigned long` on Linux (it is the same type on MSVC, which is why upstream compiled), so
     // deduction from the two arguments conflicts there.
     recurrent_state_bytes = checked_add(
-        checked_add(checked_mul<std::size_t>(36ULL, single_gdn_conv),
-                    checked_mul<std::size_t>(36ULL, single_gdn_ssm)),
+        checked_add(checked_mul<std::size_t>(static_cast<std::size_t>(geometry::kGdnLayers), single_gdn_conv),
+                    checked_mul<std::size_t>(static_cast<std::size_t>(geometry::kGdnLayers), single_gdn_ssm)),
         checked_add(ple_conv, checked_add(checked_mul<std::size_t>(cache_layers, single_raw_keys),
                                           checked_mul<std::size_t>(cache_layers, single_raw_pos))));
     if (config.speculative_draft_tokens > 0) {

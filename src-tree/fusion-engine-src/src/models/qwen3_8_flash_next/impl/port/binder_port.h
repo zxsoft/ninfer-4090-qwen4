@@ -313,8 +313,15 @@ public:
             // itself is opaque (weight/NNN). Resolve the binding so callers probing a parameter name
             // still get a descriptor.
             const auto binding = directory.bindings.find(std::string(name));
-            const bool debug_find = std::getenv("NINFER_DEBUG_FIND") != nullptr &&
-                                    std::string(name).find("experts/gate_up") != std::string::npos;
+            // NINFER_DEBUG_FIND=<substring> traces the binding -> object -> index resolution for
+            // every name that contains that substring (empty value traces all of them). The
+            // conversion to FP8 made a silent BF16 fallback visible, and this is how its cause is
+            // told apart from "the name really is not bound".
+            const char* debug_find_filter = std::getenv("NINFER_DEBUG_FIND");
+            const std::string debug_find_name(name);
+            const bool debug_find =
+                debug_find_filter != nullptr &&
+                (debug_find_filter[0] == '\0' || debug_find_name.find(debug_find_filter) != std::string::npos);
             if (debug_find) {
                 std::fprintf(stderr, "[find] name=%s binding=%s\n", std::string(name).c_str(),
                              binding == directory.bindings.end() ? "miss" : "hit");

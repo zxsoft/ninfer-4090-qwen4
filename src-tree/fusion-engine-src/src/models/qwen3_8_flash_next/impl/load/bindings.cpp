@@ -112,31 +112,14 @@ HyperConnectionPlan bind_hyper(Binder& binder, const std::string& prefix,
         return bind_optional_device(binder, prefix + std::string(suffix), NumericFormat::BF16,
                                     kBf16Layout, shape, enabled);
     };
-    // The two rank-two mixers are the only hyper-connection tensors big enough to be worth
-    // quantising (256 x kConcat and kConcat x 256, repeated twice per layer). They are bound from
-    // what the artifact declares -- FP8 row-scaled is accepted downstream -- instead of being
-    // pinned to BF16. `norm` is rank one and `block_inject` is 4 rows, so both stay BF16: FP8 row
-    // scales need a rank-two matrix, and their bytes are noise either way.
-    const auto bind_declared = [&](std::string_view suffix,
-                                   std::initializer_list<std::uint64_t> shape) {
-        NumericFormat format = NumericFormat::BF16;
-        StorageLayout layout = kBf16Layout;
-        if (const auto* descriptor = binder.find(prefix + std::string(suffix))) {
-            if (const auto* tensor = std::get_if<port::TensorDescriptor>(descriptor)) {
-                format = tensor->format;
-                layout = tensor->layout;
-            }
-        }
-        return bind_optional_device(binder, prefix + std::string(suffix), format, layout, shape,
-                                    enabled);
-    };
+    // Deliberately BF16 for all four: the hyper-connection kernels read these through
+    // `static_cast<const __nv_bfloat16*>(...qdata)` and have no FP8 route, so binding an FP8 object
+    // here reads code bytes as bf16 -- measured as a hidden whose values reach 1e38.
     return {
         .block_inject   = bind("block_inject", {geometry::kStreams, geometry::kConcat}),
         .norm           = bind("norm", {geometry::kConcat}),
-        .input_mix_down = bind_declared("input_mix/down",
-                                        {geometry::kHcLowRank, geometry::kConcat}),
-        .input_mix_up   = bind_declared("input_mix/up",
-                                        {geometry::kConcat, geometry::kHcLowRank}),
+        .input_mix_down = bind("input_mix/down", {geometry::kHcLowRank, geometry::kConcat}),
+        .input_mix_up   = bind("input_mix/up", {geometry::kConcat, geometry::kHcLowRank}),
     };
 }
 
@@ -146,6 +129,7 @@ HyperMixerPlan bind_mixer(Binder& binder, const std::string& prefix,
         return bind_optional_device(binder, prefix + std::string(suffix), NumericFormat::BF16,
                                     kBf16Layout, shape, enabled);
     };
+    // Same constraint as bind_hyper: the final mixer's kernels are BF16-only.
     return {
         .norm           = bind("norm", {geometry::kConcat}),
         .input_mix_down = bind("input_mix/down", {geometry::kHcLowRank, geometry::kConcat}),
@@ -166,6 +150,10 @@ artifact::ObjectHandle bind_declared_or_bf16(Binder& binder, std::string_view na
             format = tensor->format;
             layout = tensor->layout;
         }
+    }
+    if (std::getenv("NINFER_DEBUG_FIND") != nullptr) {
+        std::fprintf(stderr, "[declared] %s -> format=%d layout=%d\n", std::string(name).c_str(),
+                     static_cast<int>(format), static_cast<int>(layout));
     }
     return mapped ? bind_mapped(binder, name, format, layout, shape)
                   : bind_device(binder, name, format, layout, shape);
@@ -362,13 +350,16 @@ AttentionPlan bind_attention(Binder& binder, const std::string& prefix,
         // Take the projection's numeric representation from the container: a converted artifact
         // stores it in whatever format its recipe chose, and the fused q+gate+k+v matrix has no
         // single canonical encoding.
-        .query_gate_key_value =
-            // Use the QType-based policy format: `declared_format()` returns the port's
-            // NumericFormat, whose numeric value does not line up with QType (BF16 is 28 there and
-            // 4 here), so passing it through silently selects a ggml block format instead.
-            bind("query_gate_key_value", projection_format, projection_layout,
-                 {geometry::kQsaQkvFused, geometry::kHidden}),
-        .output = bind("output", projection_format, projection_layout,
+        // `declared_format()` hands back a `NumericFormat`, which this port defines as an alias for
+        // QType (`port/binder_port.h`: `using NumericFormat = QType`), so it goes straight into
+        // `require_tensor` with no numeric remapping. An earlier note here claimed the two enums
+        // disagreed (28 vs 4 for BF16) and therefore discarded the declared value; with the alias in
+        // place that cannot happen, and discarding it turned an FP8 projection into
+        // "artifact format id 28, binding expects id 4".
+        .query_gate_key_value = bind("query_gate_key_value", declared_gate_up.first,
+                                     declared_gate_up.second,
+                                     {geometry::kQsaQkvFused, geometry::kHidden}),
+        .output = bind("output", declared_out.first, declared_out.second,
                        {geometry::kHidden, geometry::kQsaOut}),
     };
 }
@@ -533,6 +524,11 @@ ArtifactLoadPlan bind_artifact(Binder& binder, LoadFeatures features) {    Artif
     plan.output_head = bind_declared_or_bf16(binder, "text/output_head",
                                              {248'320, geometry::kHidden},
                                              features.quantize_output_head_fp8);
+    if (const auto* descriptor = binder.find("text/output_head")) {
+        if (const auto* tensor = std::get_if<port::TensorDescriptor>(descriptor)) {
+            plan.output_head_format = tensor->format;
+        }
+    }
     plan.final_mixer    = bind_mixer(binder, "text/hyper_connection/");
     // "Register, never skip" exists so an artifact never carries objects the target ignores. When
     // the artifact has no mtp component at all there is nothing to register, and binding the draft

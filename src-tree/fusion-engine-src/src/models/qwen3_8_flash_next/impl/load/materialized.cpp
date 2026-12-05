@@ -905,8 +905,14 @@ LoadedModelData::LoadedModelData(BindingPlan plan, artifact::MaterializedArtifac
         mapped_head     = mapped_bf16_rows(backing, plan.output_head, 248'320, geometry::kHidden);
         output_head_fp8 = DeviceBuffer(flash_next_fp8_output_head_payload_bytes());
         quantize_bf16_rows_to_fp8_e4m3_row_f32s(mapped_head.data(), output_head_fp8,
-                                                text.output_head, 248'320, 2'560, cudaStream_t{});
+                                                text.output_head, 248'320, geometry::kHidden,
+                                                cudaStream_t{});
         CUDA_CHECK(cudaDeviceSynchronize());
+    } else if (plan.output_head_format == NumericFormat::FP8_E4M3FN_ROW_F32S ||
+               plan.output_head_format == NumericFormat::FP8_E4M3FN_ROW_F32) {
+        // The artifact already stores the head in FP8 with F32 row scales, so materialise it as such
+        // instead of forcing BF16 over FP8 bytes (which reads ~1e38 and produces zero logits).
+        text.output_head = fp8_weight(backing, plan.output_head, 248'320, geometry::kHidden);
     } else {
         raw_bf16_head    = bf16_weight(backing, plan.output_head, 248'320, geometry::kHidden);
         text.output_head = raw_bf16_head;

@@ -83,7 +83,7 @@ std::size_t flash_next_gdn_workspace_capacity_bytes(std::int32_t min_batch,
         const std::size_t out_ws = ops::linear_workspace_capacity_bytes(
             QType::FP8_E4M3FN_ROW_BF16, geometry::kHidden, geometry::kQsaOut, ops::LinearPolicy::AllowA8, 1, max_batch);
         const std::size_t gdn_op_ws =
-            ops::gated_delta_net_workspace_capacity_bytes(16, 48, true, max_batch, max_batch);
+            ops::gated_delta_net_workspace_capacity_bytes(geometry::kGdnKeyHeads, geometry::kGdnValueHeads, true, max_batch, max_batch);
         (void)layout.alloc_bytes(std::max({qkvz_ws, out_ws, gdn_op_ws}), 256);
     }
     return layout.peak_bytes(256);
