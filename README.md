@@ -16,7 +16,7 @@ numbers below are why the second one is now the primary path:
 
 | Engine | Decode | 4K prompt prefill | 16K prompt prefill | Context | Where it comes from |
 |---|---:|---:|---:|---|---|
-| **Strata** (source build, `q4_lite` geometry) | **219.4 tok/s** | **6,341 tok/s** | **6,935 tok/s** | 32K measured here; 1M per its own recipe | not "our" engine — [Niko1221/Strata](https://github.com/Niko1221/Strata), built from source for this model's exact shape |
+| **Strata** (source build, `q4_lite` geometry) | **219.4 tok/s** | **6,341 tok/s** | **6,935 tok/s** | **682,448 tokens answered a needle correctly here**; configured up to 1,048,576 | not "our" engine — [Niko1221/Strata](https://github.com/Niko1221/Strata), built from source for this model's exact shape |
 | llama.cpp + UD-IQ4_XS | 147.6 tok/s | — | — | 131K (`qwen4.service`) | the fallback line, untouched |
 | **ninfer** (the port this repository documents) | 111.7 tok/s | 172 tok/s | — | 262,144 hard cap | our own work, 20+ geometry/numeric defects fixed |
 
@@ -297,7 +297,7 @@ Per-round evidence, wrong turns included, is in [docs/NOTES-qwen4.md](docs/NOTES
 
 | 引擎 | decode | 4K prompt prefill | 16K prompt prefill | 上下文 | 来源 |
 |---|---:|---:|---:|---|---|
-| **Strata**（源码按 `q4_lite` 几何编译） | **219.4 tok/s** | **6,341 tok/s** | **6,935 tok/s** | 本机实测 32K；按其官方配方可达 1M | 不是我们的引擎：[Niko1221/Strata](https://github.com/Niko1221/Strata)，按这个模型的精确形状从源码编译 |
+| **Strata**（源码按 `q4_lite` 几何编译） | **219.4 tok/s** | **6,341 tok/s** | **6,935 tok/s** | 本机 **682,448 token 的 needle 答对**；配置上限 1,048,576 | 不是我们的引擎：[Niko1221/Strata](https://github.com/Niko1221/Strata)，按这个模型的精确形状从源码编译 |
 | llama.cpp + UD-IQ4_XS | 147.6 tok/s | — | — | 131K（`qwen4.service`） | 回退线，未改动 |
 | **ninfer**（本仓库文档化的移植） | 111.7 tok/s | 172 tok/s | — | 硬上限 262,144 | 我们自己的活，修掉 20+ 处几何/数值缺陷 |
 
