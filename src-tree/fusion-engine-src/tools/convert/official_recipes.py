@@ -188,17 +188,11 @@ def qwen4_35b_a3b(model, recipe, sources):
     # read as BF16 bytes -- measured as an embedding whose values reach 1e38 and logits that are all
     # exactly zero. 0.97 GiB is the price of not rewriting those two paths today.
     _assign(recipe, "text/token_embedding", "bf16", method=cast_direct)
-    # The output head DOES go to FP8: `ops::linear` consumes the F32-scale qtype, and
-    # `materialized.cpp` now materialises the head in whatever format the artifact declares
-    # (it used to force BF16 over FP8 bytes: ~1e38 reads, logits of exactly zero). Its
-    # 0.49 GiB is what leaves room for the engine runtime reservation beside a fully
-    _assign_fp8(recipe, "text/output_head")
-    # a_log / dt_bias carry no projection inputs, so the loop below skips them and they would keep
-    # the checkpoint's fp32 dtype -- while `bind_gdn` looks their declared format up through
-    # `binder.find()`, and a null result falls back to BF16. The loader copies raw bytes without a
-    # dtype conversion, so an fp32 object bound as BF16 is read as interleaved halves of its own
-    # floats: dt_bias/A_log become garbage and GDN's decay gate `g` is wrong in every layer.
-    # `_dense_groupwise` already forces this; the Qwen4 recipe was missing it.
+    # The output head stays BF16 in the artifact. FP8 is not an option for it: the engine's
+    # FP8 linear rejects this shape outright (`fp8 linear: unsupported shape n=248320 k=2048
+    # table=standard`), which surfaced as a failed decode-graph capture. Its device footprint
+    # is brought down at LOAD time instead, with `--lm-head-q4` / `--lm-head-q6`.
+    _assign(recipe, "text/output_head", "bf16", method=cast_direct)
     for name in model.parameters:
         if name.endswith(("/gdn/a_log", "/gdn/dt_bias")):
             _assign(recipe, name, "bf16", method=cast_direct)

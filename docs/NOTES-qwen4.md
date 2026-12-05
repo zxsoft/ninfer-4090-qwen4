@@ -1,3 +1,59 @@
+## 第 238 轮：非专家张量转 FP8 —— 专家已能全驻显存，但 CUDA Graph 还差 ~250 MB
+
+### 做了什么
+
+按 `docs/任务-非专家张量转FP8-20261205.md` 的四处改动全部落地（转换器与引擎两侧）：
+
+1. `fp8_row_maxabs` 现在同时产出 `fp8_e4m3fn_row_bf16` 与 `fp8_e4m3fn_row_f32`（引擎三个
+   FP8 校验器只认后者）；
+2. `default_layout` 把 f32 标度指到 `row_scale_f32_v1`（否则报
+   `layout 'row_scale_v1' does not accept format 'fp8_e4m3fn_row_f32'`）；
+3. `encode_fp8_row_scaled` 按格式定标度字宽，`tensor_output.write_codes` 的标度行步长从写死的
+   `2` 改成几何值（f32 时原来每行只走一半偏移）；
+4. 新增 `_assign_fp8()`：`_assign` 会把非 q4..q8 的方法强制改成 `cast_direct`，直接用会报
+   `cast_direct requires a direct target format`。
+
+绑定侧另外修掉两处"算出了 declared 却没用"：`bind_attention` 的 `query_gate_key_value`/`output`
+原来硬用调用方的 BF16（原注释称 `NumericFormat` 与 `QType` 数值不同，实际
+`using NumericFormat = QType`，是误判），`bind_mixer` 的 down/up 同理。
+
+### 结果（实测）
+
+| | 旧容器（全 bf16 非专家） | FP8 容器 |
+|---|---:|---:|
+| `device_bytes`（专家全驻） | 23,770,191,360 = 22.14 GiB | **22,493,099,520 = 20.95 GiB** |
+| 能否加载 | ❌ `cudaMalloc failed` | ✅ 装载成功（不再 OOM） |
+| 非专家 bf16 体积 | 5.26 GiB | 2.5 GiB（FP8 244 个张量） |
+
+**但 CUDA Graph 仍然起不来**：权重吃满后只剩 248 MB，而引擎自报的运行时预留需要
+477 MB（关 graph）/ 527 MB（开 graph）。`--max-context 1024` 只把需求降到 437 MB，
+`--prefill-chunk 128/256` 完全不影响预留，`--lm-head-q4/--embedding-q6` **对 flash_next 无效**
+（`apply_storage_trades` 只接在 qwen3_5 线上，flash_next 根本不读这两个开关）。
+
+差口约 **250 MB**。同一时刻桌面合成器占约 0.95 GB（kwin 449 MB + chromium 497 MB）。
+
+### 三个"看起来该转 FP8、实际不能"的地方（都实测过）
+
+| 张量 | 卡在哪 | 证据 |
+|---|---|---|
+| `text/token_embedding` | `ops::embedding` 只解 `fp8_e4m3fn_row_bf16` 标度，而引擎校验器要 `_f32`；且其 `require_fp8_metadata` 里写死 `kHidden = 5120`（既不是 FN 的 2560 也不是 Qwen4 的 2048） | 按 bf16 读 fp8 字节 → 词嵌入 `lo=-1.56e38`，logits 全 0 |
+| `hyper_connection/input_mix_{down,up}` | 核函数是 `static_cast<const __nv_bfloat16*>(...qdata)`，没有 FP8 分支 | 绑成 FP8 后 hidden 出现 1e38 |
+| `text/output_head` | **引擎的 FP8 linear 不支持这个形状**：`fp8 linear: unsupported shape n=248320 k=2048 table=standard`（表现为图捕获失败） | 图捕获报错原文 |
+| `text/*/gdn/{query_key_value_z,output}`、`text/*/attention/{query_gate_key_value,output}` | ✅ 可以，`ops::linear` 吃 `FP8_E4M3FN_ROW_F32` | 已转，装载与生成正常 |
+
+另外 `materialized.cpp` 原来无条件用 `bf16_weight()` 物化词嵌入/输出头，所以"产物声明 FP8"
+根本没生效过——本轮给输出头加了按声明物化（`output_head_format`），词嵌入这条路要动
+`require_fp8_metadata` 的字面量，留着没做。
+
+### 下一步（三条路，按性价比）
+
+1. **把词嵌入做成真 FP8**：修 `require_fp8_metadata` 的 `kHidden=5120` + 让
+   `exact_token_embedding` 接受 `_ROW_BF16` + 按声明物化 → 再多 0.48 GiB，够 graph 用。
+2. **把 `--lm-head-q4` 接进 flash_next**（`bindings.transcode`）→ 0.73 GiB。
+3. **让桌面让出约 1 GB**（关合成器/浏览器），不改代码即可让 graph 起来——需要用户同意。
+
+---
+
 ## 第 237 轮：续 prefill 修好了 —— prefill 块的 PLE 改走 BF16 直出
 
 ### 修法
