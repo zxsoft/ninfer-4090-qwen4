@@ -14,7 +14,11 @@ namespace ninfer::models::qwen3_8_flash_next::detail {
 namespace {
 
 constexpr int kStreamDims    = 2'560;
-constexpr int kTotalDims     = 10'240;
+// The PLE convolve/inject grid covers the whole four-stream hidden width. This was pinned to
+// Flash-Next's 10'240, so on Qwen4 (8'192) every launch wrote 2'048 elements past `output` and
+// `convolution_states` -- an out-of-bounds write inside the layer-1 PLE block that corrupted
+// whatever followed it in the arena (observed as garbage slot values in device_ingress_).
+constexpr int kTotalDims = geometry::kConcat;
 constexpr int kStreams       = 4;
 constexpr float kInvSqrt2560 = 0.01976423537605237F; // 1.0f / sqrtf(2560.0f)
 
