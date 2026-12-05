@@ -62,6 +62,89 @@
 
 ---
 
+## 第 241 轮：strata 源码按 q4_lite 编译后跑通我们的模型 —— 219.4 tok/s，定为服务主路径
+
+第 240 轮写了"strata 跑不了我们的模型"，**那个结论是错的**，错因是只试了官方二进制。修正与实测：
+
+### 根因
+
+strata 的引擎**按模型形状编译**（`engine/cmake/strata_geometry.cmake`：
+`-DSTRATA_GEOMETRY=<name>` → `include/strata/core/geometries/<name>.hpp`），内核按那套形状
+特化。官方二进制只带 flash_next 几何，所以我们的 pack 一加载就报
+`native experts: expert geometry is not whole blocks`。而源码里的 `q4_lite.hpp` **就是我们的
+模型**：
+
+```
+n_embd 2048 · n_layers 40 · n_head 16 / n_head_kv 2 · ssm_v_heads 32
+n_expert 256 top-8 · n_ff 512 · hc_lr 256 · n_mtp_layers 1（GGUF 的 blk.40）
+```
+
+`docs/QWEN4_35B.md` 是官方为此写的完整配方（含"发布版 GGUF 需要先做两次转换"）。
+
+### 打通的步骤
+
+1. `git clone --depth 1 https://gh-proxy.com/https://github.com/Niko1221/Strata.git`
+   （GitHub 直连不通，gh-proxy 可用）；
+2. `cmake -S engine -B /tmp/build-q4lite -G Ninja -DCMAKE_BUILD_TYPE=Release
+   -DSTRATA_ENABLE_CUDA=ON -DSTRATA_NATIVE_EXPERTS=ON -DSTRATA_BUILD_TESTS=OFF
+   -DCMAKE_CUDA_ARCHITECTURES=89 -DSTRATA_GEOMETRY=q4_lite` → 149 步，约 40 s；
+3. `terminal/tools/qwen4_split_gguf.py` 拆 trunk：1021 张量、trunk 40（MTP blk.40 留出）、
+   320 处融合张量按 llama.cpp 顺序切开（`attn_qkv_gate` / `ssm_beta_alpha` /
+   `hc_*_down_inject`），量化行自包含所以是字节级切片；
+4. `iq_pack.py --compat-bf16`：901 张量、252 原生、382 转换（80 exact / 302 rounded，
+   max |err| = 0.0156）；
+5. `make_profile.py --no-base --n-layer 40 --n-expert 256` 生成 expert profile。
+
+### 实测（RTX 4090 24 GB 单卡，UD-IQ4_XS）
+
+官方 toolchain（`tools/strata_bench.py --long --runs 2`，中位数）：
+
+| 项 | 结果 |
+|---|---|
+| chat decode | **219.4 tok/s**（217.8–227.1） |
+| chat 首 token | 0.11 s |
+| 4K prompt prefill | **6,340.8 tok/s**（TTFT 0.64 s） |
+| 16K prompt prefill | **6,935.2 tok/s**（TTFT 2.33 s） |
+| agent 会话缓存命中 | 71.3%（末轮复用 12,668 token） |
+| agent decode | 214.3 tok/s（208.3–234.7） |
+| 失败请求 | 0 |
+
+单次 generate 里的极值：decode 273 tok/s（200 token）、306–506 tok/s（2K prefill 之后专家
+缓存已热）、prefill 1999 token 6,064 tok/s。
+
+正确性抽查：`"法国首都？"` → `Paris. Paris is the capital and most populous city of France,
+located in the north-central part of the country along the Seine River…`；
+`"The capital of France is"` → ` Paris. The capital of Germany is Berlin`；
+`"用一句话解释什么是熵。"` → `熵是衡量一个系统无序程度（或不确定性）的物理量。`
+（思考模式需显式关：`chat_template_kwargs.enable_thinking=false` 或
+`reasoning_effort="none"`，两种都验过。）
+
+### 服务
+
+`terminal/serve/server.py --engine strata --config serve.json --port 8085` 起 OpenAI 兼容
+服务（同时有 Anthropic `/v1/messages`），`/v1/models` 报 `qwen4-35b-a3b`、
+`max_model_len 32768`。
+
+### 对照与结论
+
+| 引擎 | decode | 4K prefill |
+|---|---:|---:|
+| **strata（源码 q4_lite）** | **219.4 tok/s** | **6,341 tok/s** |
+| llama.cpp IQ4_XS | 147.6 | — |
+| ninfer（本仓库移植） | 111.7 | 172 |
+
+**strata 是 llama.cpp 的 1.49 倍、ninfer 的 1.96 倍；prefill 是 ninfer 的 37 倍。**
+所以服务主路径改为 strata；ninfer 的定位改为"逐层可验证的从零移植记录 + 20+ 缺陷地图 +
+独立宿主 KV 设计"。
+
+### 产物（已落盘，不在 /tmp）
+
+`~/strata-q4/`：`qwen4-trunk40.gguf`（19.9 GB）、`pack-trunk40/`、`expert-profile.bin`、
+`strata-engine`（源码构建，sm_89）、`serve.json`。源码在 `~/strata-src`。
+官方 bench 报告已收入 `docs/bench-results/2026-12-05-community-rtx-4090-qwen4-35b-a3b/`。
+
+---
+
 ## 第 240 轮：q4 试过是死路；FP8 输出头把吞吐推到 111.7；strata 调研与 1M 的账
 
 ### 一、q4（`q4_g64_fp16`）：造得出来，跑不对 —— 死路，已止损
