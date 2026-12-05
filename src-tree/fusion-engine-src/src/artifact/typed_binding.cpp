@@ -204,6 +204,22 @@ Weight materialized_weight(const MaterializedArtifact& materialized, ObjectHandl
         out.qhigh = geometry.high_bytes == 0 ? nullptr : bytes + geometry.high_offset;
         out.scales = bytes + geometry.scale_offset;
         out.group  = static_cast<std::int32_t>(geometry.group_size);
+        // The q-family's row-split planes carry one FP16 scale per group per row. Without this
+        // metadata the Weight keeps the defaults (`scale_dtype` 0, `scale_ne = {1,1,1,1}`) and every
+        // consumer rejects it: `ops::embedding` says "Q6_G64_FP16 table scale dtype must be FP16"
+        // before reading a byte. Same assignments as the fusion path's builder
+        // (`core/weight_view.cpp:331-337`).
+        if (geometry.group_size != 0) {
+            const std::int64_t groups_per_row =
+                static_cast<std::int64_t>(geometry.padded_columns) /
+                static_cast<std::int64_t>(geometry.group_size);
+            out.scale_dtype = DType::FP16;
+            out.scale_ne[0] = groups_per_row;
+            out.scale_ne[1] = rows;
+            out.scale_nb[0] = 2;
+            out.scale_nb[1] = groups_per_row * 2;
+            out.scale_nb[2] = out.scale_nb[3] = out.scale_nb[1] * rows;
+        }
     } else if (layout == QuantLayout::RowScale) {
         out.scales = bytes + geometry.scale_offset;
         // `group_size` is the element count of one quantization group and `group` is its width. Row

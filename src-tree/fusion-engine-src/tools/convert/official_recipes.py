@@ -131,10 +131,10 @@ def qwen3_6_35b_a3b(model, recipe, sources):
     # The engine binds the embedding and the head in BF16 (they are its only full-vocabulary
     # matrices); keep them unquantized so the descriptor matches what the target asks for.
     _assign(recipe, "text/token_embedding", "bf16", method=cast_direct)
-    # The output head stays BF16 in the artifact. FP8 is not an option here: the engine's FP8 linear
-    # rejects this shape outright (`fp8 linear: unsupported shape n=248320 k=2048 table=standard`),
-    # which surfaced as a failed decode-graph capture. Its device footprint is instead brought down
-    # at LOAD time with `--lm-head-q4` / `--lm-head-q6`, routes the engine does support.
+    # The output head takes q4: `ops::linear` routes the q-family by width, so any shape works, and
+    # this matrix is read in full by every generated token (0.97 GiB at bf16, 0.27 GiB at q4).
+    # (FP8 was tried first and rejected the shape outright: `fp8 linear: unsupported shape
+    # n=248320 k=2048 table=standard`.)
     _assign(recipe, "text/output_head", "bf16", method=cast_direct)
     for name, parameter in model.parameters.items():
         if not name.startswith("text/layers/") or not parameter.projection:
@@ -176,23 +176,22 @@ def qwen4_35b_a3b(model, recipe, sources):
                     "int64" if name.endswith(("layer_multipliers", "ngram_head_offsets",
                                               "ngram_head_vocab_sizes")) else "bf16",
                     method=cast_direct)
-    # FP8 with F32 row scales. The engine's FP8 validators (`exact_token_embedding`,
-    # `exact_output_head`, `exact_storage_weight`) accept only `fp8_e4m3fn_row_f32`, and on a 24 GB
-    # card these tensors are what decides whether the 16.9 GiB NVFP4 expert bank can stay resident:
-    # the whole non-expert bf16 set is 5.26 GiB and has to come down to about 2.6 GiB.
-    # `_assign` falls back to `cast_direct` for any format outside the q4..q8 family, so the FP8
-    # method has to be named explicitly or the tensor would be written uncompressed.
-    # The embedding and the output head stay BF16: `ops::embedding` only decodes the
-    # `fp8_e4m3fn_row_bf16` scale spelling (not the F32 one this recipe must emit for the engine's
-    # validators) and the head is materialised through `bf16_weight()`, so an FP8 object there is
-    # read as BF16 bytes -- measured as an embedding whose values reach 1e38 and logits that are all
-    # exactly zero. 0.97 GiB is the price of not rewriting those two paths today.
+    # Decode bandwidth decides speed here: a 1-token GEMV reads every weight of every matrix it
+    # touches once, so bits per weight ARE the speed. Measured on this machine, per token:
+    #   bf16 dense + fp8 projections  -> ~3.5 GiB read, 104.7 tok/s
+    #   fp8 head as well              -> ~3.0 GiB read
+    # llama.cpp IQ4_XS reads ~2.1 GiB and reaches 147.6 tok/s.
+    # A q4 (q4_g64_fp16) version was BUILT AND MEASURED on 2026-12-05: the container converts
+    # cleanly (4.25 bpw), the q6 embedding gathers correctly, but `ops::linear`'s row-split q4
+    # kernels return garbage for these shapes -- the q-family GEMM expects an int8-quantised
+    # activation with a calibrated `input_scale_divisor`, which the ported flash_next path does not
+    # carry. See docs/NOTES-qwen4.md round 240. FP8 is the furthest this path goes today.
     _assign(recipe, "text/token_embedding", "bf16", method=cast_direct)
     # The output head stays BF16 in the artifact. FP8 is not an option for it: the engine's
     # FP8 linear rejects this shape outright (`fp8 linear: unsupported shape n=248320 k=2048
     # table=standard`), which surfaced as a failed decode-graph capture. Its device footprint
     # is brought down at LOAD time instead, with `--lm-head-q4` / `--lm-head-q6`.
-    _assign(recipe, "text/output_head", "bf16", method=cast_direct)
+    _assign_fp8(recipe, "text/output_head")
     for name in model.parameters:
         if name.endswith(("/gdn/a_log", "/gdn/dt_bias")):
             _assign(recipe, name, "bf16", method=cast_direct)

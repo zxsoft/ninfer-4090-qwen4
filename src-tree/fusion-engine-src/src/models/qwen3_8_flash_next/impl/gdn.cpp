@@ -23,6 +23,21 @@
 namespace ninfer::models::qwen3_8_flash_next::detail {
 namespace {
 
+// Row-quantised storage from the q-family (q4/q6/q8). The exact-byte validators in this file pin a
+// whole payload layout, which is only needed for the two encodings the engine also writes itself
+// (bf16 and `fp8_*_ROW_F32`). For the q-family the binder built the Weight from the artifact's own
+// declared format and layout, and `ops::linear` re-validates the metadata before launching, so what
+// this check has to establish is "the right tensor, at the right shape, in one of the encodings the
+// op can consume".
+bool row_quant_weight(const Weight& weight, std::int32_t rows, std::int32_t columns) {
+    const bool q_family = weight.qtype == QType::Q4_G64_FP16 || weight.qtype == QType::Q5_G64_FP16 ||
+                          weight.qtype == QType::Q6_G64_FP16 ||
+                          weight.qtype == QType::Q8_G32_FP16;
+    return q_family && weight.n == rows && weight.k == columns && weight.ndim == 2 &&
+           weight.shape[0] == rows && weight.shape[1] == columns &&
+           weight.padded_shape[0] == rows && weight.payload != nullptr;
+}
+
 bool aligned_to(const void* pointer, std::uintptr_t alignment) {
     return pointer != nullptr && (reinterpret_cast<std::uintptr_t>(pointer) & (alignment - 1)) == 0;
 }
@@ -97,9 +112,14 @@ void flash_next_gdn_decode(const Tensor& input, const GdnWeights& weights,
     const std::int32_t batch = input.ne[1];
     // A converted artifact may keep the fused GDN projections in BF16 (they are built by
     // concatenating several checkpoint tensors, which cannot be row-quantised per source).
+    // Third copy of the same predicate (the file-scope `exact_storage_weight` is the other one, and
+    // `exact_projection_weight` in qsa_attention.cpp is a fourth): all of them have to accept the
+    // q-family, or a q4 container loads and then every GDN call throws "invalid exact target view"
+    // the moment a decode graph is captured.
     const auto exact_gdn_weight = [](const Weight& weight, std::int32_t rows, std::int32_t columns) {
         return exact_bf16_weight(weight, rows, columns) ||
-               exact_fp8_f32_weight(weight, rows, columns);
+               exact_fp8_f32_weight(weight, rows, columns) ||
+               row_quant_weight(weight, rows, columns);
     };
     if (!exact_tensor(input, DType::BF16, geometry::kHidden, batch) || batch < 1 || batch > 8 ||
         !exact_tensor(output, DType::BF16, geometry::kHidden, batch) ||
@@ -228,11 +248,14 @@ void flash_next_gdn_decode(const Tensor& input, const GdnWeights& weights,
 
 namespace {
 // A converted artifact stores the fused GDN projections in BF16; the original ones are FP8.
+
 bool exact_storage_weight(const Weight& weight) {
     return exact_fp8_f32_weight(weight, geometry::kGdnQkvZ, geometry::kHidden) ||
            exact_bf16_weight(weight, geometry::kGdnQkvZ, geometry::kHidden) ||
            exact_fp8_f32_weight(weight, geometry::kHidden, geometry::kGdnOut) ||
-           exact_bf16_weight(weight, geometry::kHidden, geometry::kGdnOut);
+           exact_bf16_weight(weight, geometry::kHidden, geometry::kGdnOut) ||
+           row_quant_weight(weight, geometry::kGdnQkvZ, geometry::kHidden) ||
+           row_quant_weight(weight, geometry::kHidden, geometry::kGdnOut);
 }
 } // namespace
 

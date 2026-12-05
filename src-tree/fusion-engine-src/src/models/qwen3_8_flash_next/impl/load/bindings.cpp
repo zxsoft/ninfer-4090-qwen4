@@ -522,6 +522,11 @@ ArtifactLoadPlan bind_artifact(Binder& binder, LoadFeatures features) {    Artif
     plan.output_head = bind_declared_or_bf16(binder, "text/output_head",
                                              {248'320, geometry::kHidden},
                                              features.quantize_output_head_fp8);
+    if (const auto* descriptor = binder.find(embedding_name)) {
+        if (const auto* tensor = std::get_if<port::TensorDescriptor>(descriptor)) {
+            plan.token_embedding_format = tensor->format;
+        }
+    }
     if (const auto* descriptor = binder.find("text/output_head")) {
         if (const auto* tensor = std::get_if<port::TensorDescriptor>(descriptor)) {
             plan.output_head_format = tensor->format;

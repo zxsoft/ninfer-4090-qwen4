@@ -168,6 +168,9 @@ struct BindingPlan {
     // FP8 object's code bytes as bf16, i.e. logits of exactly zero. Carrying the resolved format
     // here is what lets an FP8 head actually load as FP8 (0.49 GiB of the device budget).
     NumericFormat output_head_format = NumericFormat::BF16;
+    // Same reason as the head: the loader materialised the embedding through `bf16_weight()` too, so
+    // a q6/fp8 embedding object was read as bf16 (1e38 values, logits of zero).
+    NumericFormat token_embedding_format = NumericFormat::BF16;
     HyperMixerPlan final_mixer;
     MtpPlan mtp;
     VisionPlan vision;

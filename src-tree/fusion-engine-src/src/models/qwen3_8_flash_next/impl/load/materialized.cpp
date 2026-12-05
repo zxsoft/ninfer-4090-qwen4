@@ -133,7 +133,12 @@ Weight format_weight(const artifact::MaterializedArtifact& backing, artifact::Ob
         format == NumericFormat::FP8_E4M3FN_ROW_F32S) {
         return fp8_weight(backing, handle, rows, columns);
     }
-    return bf16_weight(backing, handle, rows, columns);
+    if (format == NumericFormat::BF16) {
+        return bf16_weight(backing, handle, rows, columns);
+    }
+    // The q-family (q4/q6/q8): `materialized_weight` derives the layout from the format itself, so
+    // the declared encoding goes straight through instead of being coerced to BF16.
+    return artifact::materialized_weight(backing, handle, format, rows, columns);
 }
 
 namespace {
@@ -887,8 +892,9 @@ LoadedModelData::LoadedModelData(BindingPlan plan, artifact::MaterializedArtifac
             token_embedding_fp8, text.token_embedding, 248'320, geometry::kHidden, cudaStream_t{});
         CUDA_CHECK(cudaDeviceSynchronize());
     } else {
-        text.token_embedding =
-            bf16_weight(backing, plan.token_embedding, 248'320, geometry::kHidden);
+        text.token_embedding = format_weight(backing, plan.token_embedding,
+                                            plan.token_embedding_format, 248'320,
+                                            geometry::kHidden);
         if (quantize_token_embedding_fp8) {
             token_embedding_fp8 = DeviceBuffer(flash_next_fp8_head_payload_bytes(248'320, geometry::kHidden));
             Weight fp8_embedding{};

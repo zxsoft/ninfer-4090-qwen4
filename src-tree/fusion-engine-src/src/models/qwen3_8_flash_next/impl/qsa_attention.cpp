@@ -64,9 +64,27 @@ bool exact_fp8_f32_weight(const Weight& weight, std::int32_t rows, std::int32_t 
            aligned_to(weight.qdata, 16) && aligned_to(weight.scales, 16);
 }
 
+// Row-quantised storage from the q-family (q4/q6/q8). The exact-byte validators in this file pin a
+// whole payload layout, which is only needed for the two encodings the engine also writes itself
+// (bf16 and `fp8_*_ROW_F32`). For the q-family the binder built the Weight from the artifact's own
+// declared format and layout, and `ops::linear` re-validates the metadata before launching, so what
+// this check has to establish is "the right tensor, at the right shape, in one of the encodings the
+// op can consume".
+bool row_quant_weight(const Weight& weight, std::int32_t rows, std::int32_t columns) {
+    const bool q_family = weight.qtype == QType::Q4_G64_FP16 || weight.qtype == QType::Q5_G64_FP16 ||
+                          weight.qtype == QType::Q6_G64_FP16 ||
+                          weight.qtype == QType::Q8_G32_FP16;
+    return q_family && weight.n == rows && weight.k == columns && weight.ndim == 2 &&
+           weight.shape[0] == rows && weight.shape[1] == columns &&
+           weight.padded_shape[0] == rows && weight.payload != nullptr;
+}
+
 bool exact_projection_weight(const Weight& weight, std::int32_t rows, std::int32_t columns) {
     if (weight.qtype == QType::BF16) {
         return exact_bf16_weight(weight, rows, columns);
+    }
+    if (row_quant_weight(weight, rows, columns)) {
+        return true;
     }
     return exact_fp8_f32_weight(weight, rows, columns);
 }

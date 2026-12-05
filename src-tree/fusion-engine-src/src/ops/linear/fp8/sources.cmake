@@ -21,6 +21,7 @@ target_sources(ninfer_ops PRIVATE
   "${CMAKE_CURRENT_LIST_DIR}/shapes/n2560_k6144.cu"
   # Qwen4-35B-A3B geometry (hidden 2048): the QSA input projection.
   "${CMAKE_CURRENT_LIST_DIR}/shapes/n12288_k2048.cu"
+  "${CMAKE_CURRENT_LIST_DIR}/shapes/n248320_k2048.cu"
   "${CMAKE_CURRENT_LIST_DIR}/shapes/n9216_k2048.cu"
   "${CMAKE_CURRENT_LIST_DIR}/shapes/n2048_k4096.cu"
   "${CMAKE_CURRENT_LIST_DIR}/shapes/n2048_k4096.cu"

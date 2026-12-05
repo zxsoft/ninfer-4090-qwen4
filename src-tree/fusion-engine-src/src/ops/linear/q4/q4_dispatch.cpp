@@ -14,6 +14,10 @@ struct ShapeEntry {
 };
 
 constexpr std::array kShapes{
+    ShapeEntry{2048, 4096, select_q4_n2048_k4096},
+    ShapeEntry{9216, 2048, select_q4_n9216_k2048},
+    ShapeEntry{12288, 2048, select_q4_n12288_k2048},
+    ShapeEntry{248320, 2048, select_q4_n248320_k2048},
     ShapeEntry{1024, 5120, select_q4_n1024_k5120, select_q4_n1024_k5120_unified},
     ShapeEntry{4096, 5120, select_q4_n4096_k5120, select_q4_n4096_k5120_unified},
     ShapeEntry{5120, 4096, select_q4_n5120_k4096},
