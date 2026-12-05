@@ -1,3 +1,67 @@
+## 第 239 轮：专家全驻显存成功 + 前缀复用打通（104.7 tok/s）
+
+### 三个卡点，逐个打通
+
+**① FP8 物化原来被整体忽略（第 238 轮的真正根因）**
+
+`load/materialized.cpp` 的 `load_gdn` / `load_attention` / 词嵌入 / 输出头**全部无条件调
+`bf16_weight()`**，于是"产物声明 FP8"从来没生效过：算法层按 bf16 读 FP8 的 code 字节，
+表现为词嵌入出现 `1e38`、logits 恒等于 0、最终 `Tokenizer::decode received negative token id -1`。
+改法：plan 里记录解析出的声明格式（`query_key_value_z_format` / `output_format` /
+`query_gate_key_value_format` / `output_head_format`），加一个 `format_weight()` 按格式物化。
+
+**② FP8 linear 是写死的形状表，Qwen4 少了 GDN 那条**
+
+`ops/linear/fp8/fp8_dispatch.cpp` 的 `kShapes` 只列了几何。表里已经有
+`n=9216 k=2048`（QSA 输入投影，本来就是为 Qwen4 加的）和 `n=2048 k=4096`
+（QSA/GDN 输出），**只缺 GDN 的 `12288×2048`**。按 `shapes/n9216_k2048.cu` 的写法新增
+`shapes/n12288_k2048.cu`（K 相同，所以调度与约束逐条成立）并注册三处。
+
+**③ 准入规划器（第 238 轮之前的 429）**
+
+`NoPressurePlanner::plan` 原来自"目录里已存在任何 continuation"就无条件 `return nullopt`。
+改成"在所有 `physical_status == Feasible`（零驱逐即可落地）的候选里挑复用最多的那个"，
+一个都不可行时才仍拒绝。
+
+### 实测结果
+
+| 指标 | 结果 |
+|---|---|
+| `device_bytes`（专家全驻） | **22,493,099,520 = 20.95 GiB**（bf16 容器 22.14 GiB） |
+| 加载 | ✅ 不再 `cudaMalloc failed` |
+| 门禁 1 确定性 | ✅ 3 次 logits 指纹与 token 逐字节相同 |
+| 门禁 2 质量 | ✅ 5/5（`cat→Chat` 是大小写差异，判据改成大小写不敏感，因为两个容器都输出 `Chat`） |
+| 门禁 3 吞吐 | **104.7 tok/s**（400 token 斜率，ctx 2048） |
+| 专家全驻 vs host 分层 | 103–110 vs **75** tok/s（同一 FP8 容器） |
+| llama.cpp IQ4_XS | 147.6 tok/s → 仍慢 **1.4×**（此前 2.9×） |
+| 前缀复用 | **12/12 请求成功、0 崩溃**（host 分层 + `--max-private-continuations 32`） |
+
+### 两个反直觉的实测结论（都推翻了我自己的先验）
+
+1. **CUDA Graph 在这个引擎上基本是中性的**，不是"两个世界"：
+   专家全驻后 `ctx=2048` 三次重复取中位数，graph-on 103.3 tok/s vs graph-off 101.7 tok/s。
+   在 `ctx=4096` 甚至更差（81.5 vs 121.8）。原因：图按固定 bucket（如 512 blocks）捕获后
+   每次重放都要跑满那个 bucket，而 eager 路径按真实 `active_blocks` 走。**真正的提速来自
+   去掉每 token 每层的 host 往返**，不是图本身。
+2. **FP8 让 host 分层也变快**：同一个容器，分层 75 tok/s vs bf16 容器的 51.6 tok/s——权重读取
+   减半直接体现为带宽收益。
+
+### 仍然存在的缺口
+
+1. **每条请求吃掉 2 个 continuation 槽**（endpoint + turn-closure rewrite），而槽位从不回收：
+   6 槽 = 3 条请求后必 429。当前只能靠 `--max-private-continuations ≈ 2×并发会话数` 顶住。
+   正解是让 Flash-Next 的 `CapturePressurePlanningSession` 实现 `ranked_owner_count()` /
+   `recency_maximal_target()` 并继承 `RecencyLadderSupported`，从而由 `MaterializationPlanner`
+   接管（具备驱逐/替换能力）。这是第 3 个闸。
+2. **离 llama.cpp 还差 45%**：104.7 vs 147.6。已知的浪费项：`fp8 linear` 的 Qwen4 形状调度
+   是从兄弟形状抄的（`n12288_k2048.cu` 注释里写明"不是为本形状调过的"），且大量权重仍是
+   bf16（emb 0.97 + head 0.97 + hyper 0.64 + shared 0.25 GiB）。
+3. **CLI 自报遥测全是 0**（`model elapsed 0 us` / `decode speed n/a` / `CUDA Graph used 0 B`）：
+   `timings` 只有 qwen3_5 线填充（`prefill.cpp:1399`），flash_next 从没写过。本表所有数字
+   都是外部墙钟斜率测的。
+
+---
+
 ## 第 238 轮：非专家张量转 FP8 —— 专家已能全驻显存，但 CUDA Graph 还差 ~250 MB
 
 ### 做了什么

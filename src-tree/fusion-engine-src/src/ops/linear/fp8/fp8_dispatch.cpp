@@ -11,7 +11,7 @@ namespace ninfer::ops::detail {
 namespace {
 const std::array kShapes{&kFp8N14336K5120, &kFp8N16384K5120, &kFp8N34816K5120,
                          &kFp8N5120K6144,  &kFp8N5120K17408, &kFp8N248320K5120,
-                         &kFp8N13312K2560, &kFp8N16384K2560, &kFp8N2560K6144, &kFp8N9216K2048, &kFp8N2048K4096};
+                         &kFp8N13312K2560, &kFp8N16384K2560, &kFp8N2560K6144, &kFp8N12288K2048, &kFp8N9216K2048, &kFp8N2048K4096};
 const std::array kUnifiedShapes{&unified::kFp8N14336K5120, &unified::kFp8N16384K5120,
                                 &unified::kFp8N34816K5120, &unified::kFp8N5120K6144,
                                 &unified::kFp8N5120K17408, &unified::kFp8N248320K5120};

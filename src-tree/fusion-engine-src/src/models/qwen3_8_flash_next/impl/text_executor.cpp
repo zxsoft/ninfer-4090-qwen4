@@ -155,8 +155,20 @@ FlashNextTextExecutor::FlashNextTextExecutor(const TextModelView& model,
 
 void FlashNextTextExecutor::instantiate_graphs() {
     decode_graphs_.buckets = flash_next_decode_graph_buckets(alloc_.plan().maximum_blocks);
-    if (!use_cuda_graph_ || model_.token_embedding.payload == nullptr) { return; }
-    if (decode_graphs_.buckets.count == 0) { return; }
+    if (!use_cuda_graph_ || model_.token_embedding.payload == nullptr) {
+        if (std::getenv("NINFER_DEBUG_GRAPH") != nullptr) {
+            std::fprintf(stderr, "[graph] skipped: use_cuda_graph=%d embedding_payload=%p\n",
+                         static_cast<int>(use_cuda_graph_),
+                         static_cast<const void*>(model_.token_embedding.payload));
+        }
+        return;
+    }
+    if (decode_graphs_.buckets.count == 0) {
+        if (std::getenv("NINFER_DEBUG_GRAPH") != nullptr) {
+            std::fprintf(stderr, "[graph] skipped: no buckets\n");
+        }
+        return;
+    }
 
     const std::uint32_t max_concurrency = alloc_.plan().config.max_concurrency;
     const std::uint32_t n_buckets       = decode_graphs_.buckets.count;

@@ -122,6 +122,20 @@ Weight fp8_weight(const artifact::MaterializedArtifact& backing, artifact::Objec
                                          columns);
 }
 
+// Materialise an object in the representation its plan resolved. Every loader here used to call
+// `bf16_weight()` unconditionally, which is how an artifact that declares FP8 ended up read as bf16:
+// the plan asked for the right format, the load ignored it, and the numbers were garbage (a 1e38
+// embedding, logits of exactly zero, negative token ids). The format is only ever BF16 or one of the
+// two row-scaled FP8 spellings, and they are the same QType value.
+Weight format_weight(const artifact::MaterializedArtifact& backing, artifact::ObjectHandle handle,
+                     NumericFormat format, std::int32_t rows, std::int32_t columns) {
+    if (format == NumericFormat::FP8_E4M3FN_ROW_F32 ||
+        format == NumericFormat::FP8_E4M3FN_ROW_F32S) {
+        return fp8_weight(backing, handle, rows, columns);
+    }
+    return bf16_weight(backing, handle, rows, columns);
+}
+
 namespace {
 
 // Per-object byte digest export, gated by NINFER_FLASH_NEXT_OBJECT_DIGEST with `read_flag_once`
@@ -604,8 +618,10 @@ GdnWeights load_gdn(const GdnPlan& plan, const artifact::MaterializedArtifact& b
         .a_b_projection = bf16_weight(backing, plan.a_b_projection, geometry::kGdnAB, geometry::kHidden),
         .norm           = bf16_tensor(backing, plan.norm, {geometry::kGdnValueDim}),
         .query_key_value_z =
-            bf16_weight(backing, plan.query_key_value_z, geometry::kGdnQkvZ, geometry::kHidden),
-        .output = bf16_weight(backing, plan.output, geometry::kHidden, geometry::kGdnOut),
+            format_weight(backing, plan.query_key_value_z, plan.query_key_value_z_format,
+                          geometry::kGdnQkvZ, geometry::kHidden),
+        .output = format_weight(backing, plan.output, plan.output_format, geometry::kHidden,
+                                geometry::kGdnOut),
     };
 }
 
@@ -618,11 +634,13 @@ AttentionWeights load_attention(const AttentionPlan& plan,
         .indexer_query_norm   = bf16_tensor(backing, plan.indexer_query_norm, {geometry::kIndexerHeadDim}),
         .key_norm             = bf16_tensor(backing, plan.key_norm, {256}),
         .query_norm           = bf16_tensor(backing, plan.query_norm, {256}),
-        // Converted artifacts store the fused QSA projections in BF16 (they concatenate q/k/v,
-        // which cannot be row-scaled per source), so build them as BF16 weights.
-        .query_gate_key_value = bf16_weight(backing, plan.query_gate_key_value,
-                                           geometry::kQsaQkvFused, geometry::kHidden),
-        .output = bf16_weight(backing, plan.output, geometry::kHidden, geometry::kQsaOut),
+        // The fused QSA projections follow the plan: a converted artifact may store them row-scaled
+        // FP8 (the recipe does), and building them as BF16 over those bytes reads garbage.
+        .query_gate_key_value =
+            format_weight(backing, plan.query_gate_key_value, plan.query_gate_key_value_format,
+                          geometry::kQsaQkvFused, geometry::kHidden),
+        .output = format_weight(backing, plan.output, plan.output_format, geometry::kHidden,
+                                geometry::kQsaOut),
     };
 }
 
@@ -746,9 +764,11 @@ AttentionWeights load_mtp_attention(const AttentionPlan& plan,
         .indexer_query_norm   = bf16_tensor(backing, plan.indexer_query_norm, {geometry::kIndexerHeadDim}),
         .key_norm             = bf16_tensor(backing, plan.key_norm, {256}),
         .query_norm           = bf16_tensor(backing, plan.query_norm, {256}),
-        .query_gate_key_value = bf16_weight(backing, plan.query_gate_key_value, geometry::kQsaQkvFused,
-                                      geometry::kHidden),
-        .output               = bf16_weight(backing, plan.output, geometry::kHidden, geometry::kQsaOut),
+        .query_gate_key_value =
+            format_weight(backing, plan.query_gate_key_value, plan.query_gate_key_value_format,
+                          geometry::kQsaQkvFused, geometry::kHidden),
+        .output = format_weight(backing, plan.output, plan.output_format, geometry::kHidden,
+                                geometry::kQsaOut),
     };
 }
 

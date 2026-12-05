@@ -75,6 +75,11 @@ struct GdnPlan {
     artifact::ObjectHandle norm;
     artifact::ObjectHandle query_key_value_z;
     artifact::ObjectHandle output;
+    // Resolved representation of the two fused projections. The loader needs it because it used to
+    // materialise every weight through `bf16_weight()`, which reads an FP8 object's code bytes as
+    // bf16: the plan asked for FP8 and the load silently produced garbage.
+    NumericFormat query_key_value_z_format = NumericFormat::BF16;
+    NumericFormat output_format            = NumericFormat::BF16;
 };
 
 struct AttentionPlan {
@@ -85,6 +90,8 @@ struct AttentionPlan {
     artifact::ObjectHandle query_norm;
     artifact::ObjectHandle query_gate_key_value;
     artifact::ObjectHandle output;
+    NumericFormat query_gate_key_value_format = NumericFormat::BF16;
+    NumericFormat output_format               = NumericFormat::BF16;
 };
 
 struct TextLayerPlan {

@@ -278,6 +278,10 @@ GdnPlan bind_gdn(Binder& binder, const std::string& prefix) {
     };
     const auto [a_log_format, a_log_layout]     = declared("a_log", NumericFormat::BF16, kBf16Layout);
     const auto [dt_bias_format, dt_bias_layout] = declared("dt_bias", NumericFormat::BF16, kBf16Layout);
+    const auto [qkvz_format, qkvz_layout] =
+        declared("query_key_value_z", NumericFormat::FP8_E4M3FN_ROW_F32, kFp8Layout);
+    const auto [out_format, out_layout] =
+        declared("output", NumericFormat::FP8_E4M3FN_ROW_F32, kFp8Layout);
     return {
         .a_log = bind_device(binder, prefix + "a_log", a_log_format, a_log_layout,
                              {geometry::kGdnValueHeads}),
@@ -290,20 +294,12 @@ GdnPlan bind_gdn(Binder& binder, const std::string& prefix) {
         .norm = bind_device(binder, prefix + "norm", NumericFormat::BF16, kBf16Layout,
                             {geometry::kGdnValueDim}),
         .query_key_value_z =
-            bind_device(binder, prefix + "query_key_value_z",
-                        declared("query_key_value_z", NumericFormat::FP8_E4M3FN_ROW_F32,
-                                 kFp8Layout)
-                            .first,
-                        declared("query_key_value_z", NumericFormat::FP8_E4M3FN_ROW_F32,
-                                 kFp8Layout)
-                            .second,
+            bind_device(binder, prefix + "query_key_value_z", qkvz_format, qkvz_layout,
                         {geometry::kGdnQkvZ, geometry::kHidden}),
-        .output = bind_device(binder, prefix + "output",
-                             declared("output", NumericFormat::FP8_E4M3FN_ROW_F32, kFp8Layout)
-                                 .first,
-                             declared("output", NumericFormat::FP8_E4M3FN_ROW_F32, kFp8Layout)
-                                 .second,
-                             {geometry::kHidden, geometry::kGdnOut}),
+        .output = bind_device(binder, prefix + "output", out_format, out_layout,
+                              {geometry::kHidden, geometry::kGdnOut}),
+        .query_key_value_z_format = qkvz_format,
+        .output_format            = out_format,
     };
 }
 
@@ -361,6 +357,8 @@ AttentionPlan bind_attention(Binder& binder, const std::string& prefix,
                                      {geometry::kQsaQkvFused, geometry::kHidden}),
         .output = bind("output", declared_out.first, declared_out.second,
                        {geometry::kHidden, geometry::kQsaOut}),
+        .query_gate_key_value_format = declared_gate_up.first,
+        .output_format               = declared_out.first,
     };
 }
 
