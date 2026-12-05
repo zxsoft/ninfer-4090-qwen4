@@ -9,6 +9,59 @@
 top-8, gated-delta-net *and* indexed-sparse attention, hyper-connections, per-layer-embedding
 tables) — running on **one consumer 24 GB card** with a 36 GB checkpoint.
 
+## Two engines, and the measurements that decided between them
+
+This repository carries **two independent ways to run Qwen4-35B-A3B on one 24 GB card**, and the
+numbers below are why the second one is now the primary path:
+
+| Engine | Decode | 4K prompt prefill | 16K prompt prefill | Context | Where it comes from |
+|---|---:|---:|---:|---|---|
+| **Strata** (source build, `q4_lite` geometry) | **219.4 tok/s** | **6,341 tok/s** | **6,935 tok/s** | 32K measured here; 1M per its own recipe | not "our" engine — [Niko1221/Strata](https://github.com/Niko1221/Strata), built from source for this model's exact shape |
+| llama.cpp + UD-IQ4_XS | 147.6 tok/s | — | — | 131K (`qwen4.service`) | the fallback line, untouched |
+| **ninfer** (the port this repository documents) | 111.7 tok/s | 172 tok/s | — | 262,144 hard cap | our own work, 20+ geometry/numeric defects fixed |
+
+Strata's numbers come from its own benchmark tool (`tools/strata_bench.py`, 2 runs, medians),
+report kept at
+[docs/bench-results/2026-12-05-community-rtx-4090-qwen4-35b-a3b](docs/bench-results/2026-12-05-community-rtx-4090-qwen4-35b-a3b/README.md);
+so they are directly comparable to the 147.6 tok/s llama.cpp baseline measured on the same machine.
+
+**Why Strata wins, in one sentence:** its engine is *compiled per model shape*
+(`-DSTRATA_GEOMETRY=q4_lite`, and `q4_lite.hpp` is exactly this model: hidden 2048, 40 layers,
+16:2 heads, 256 experts top-8, ff 512, hc rank 256, one in-file MTP layer), which lets it keep
+10,240 experts resident and stream the rest, whereas the port ran into one hard-coded shape after
+another. The full story — including the wrong conclusion this repository published first — is in
+[docs/STRATA-突破-源码构建成功-20261205.md](docs/STRATA-突破-源码构建成功-20261205.md).
+
+Reproducing the Strata path (the published GGUF needs two conversions first):
+
+```sh
+git clone --depth 1 https://gh-proxy.com/https://github.com/Niko1221/Strata.git ~/strata-src
+cmake -S ~/strata-src/engine -B /tmp/build-q4lite -G Ninja -DCMAKE_BUILD_TYPE=Release \
+      -DSTRATA_ENABLE_CUDA=ON -DSTRATA_NATIVE_EXPERTS=ON -DSTRATA_BUILD_TESTS=OFF \
+      -DCMAKE_CUDA_ARCHITECTURES=89 -DSTRATA_GEOMETRY=q4_lite
+cmake --build /tmp/build-q4lite --target strata -j 12
+
+python ~/strata-src/terminal/tools/qwen4_split_gguf.py \
+  --gguf Qwen4-35B-A3B-UD-IQ4_XS-00001-of-00002.gguf --out qwen4-trunk40.gguf
+python ~/strata-src/terminal/tools/iq_pack.py \
+  --gguf qwen4-trunk40.gguf --out pack-trunk40 --compat-bf16
+python ~/strata-src/terminal/tools/make_profile.py \
+  --no-base --n-layer 40 --n-expert 256 --out expert-profile.bin
+
+# serve (OpenAI /v1 + Anthropic /v1/messages)
+python -m serve.server --engine strata --config serve.json --port 8085
+```
+
+`serve.json` is in [docs/STRATA-突破-源码构建成功-20261205.md](docs/STRATA-突破-源码构建成功-20261205.md).
+
+**What the ninfer port is still worth.** It is a from-zero implementation whose every stage was
+verified element-wise against a torch reference, and the 20+ defects it fixed (see §8) are a
+documented map of what "porting a model to someone else's kernels" actually costs. It also carries
+an independent host-tiered KV design. It is slower and capped at 256K, so it is a research record
+rather than the serving path.
+
+---
+
 **What works right now.** The model generates **correct, coherent, bit-wise reproducible** text
 through both a CLI and an OpenAI-compatible HTTP service. It is **not yet faster than
 llama.cpp**, and this page says so plainly, with the reason and the numbers
@@ -236,6 +289,33 @@ Per-round evidence, wrong turns included, is in [docs/NOTES-qwen4.md](docs/NOTES
 ---
 
 ## 中文
+
+## 两个引擎，以及决定取舍的实测
+
+本仓库现在有**两条在单张 24 GB 卡上跑 Qwen4-35B-A3B 的独立路径**，下面的数字是为什么第二条
+成了主路径：
+
+| 引擎 | decode | 4K prompt prefill | 16K prompt prefill | 上下文 | 来源 |
+|---|---:|---:|---:|---|---|
+| **Strata**（源码按 `q4_lite` 几何编译） | **219.4 tok/s** | **6,341 tok/s** | **6,935 tok/s** | 本机实测 32K；按其官方配方可达 1M | 不是我们的引擎：[Niko1221/Strata](https://github.com/Niko1221/Strata)，按这个模型的精确形状从源码编译 |
+| llama.cpp + UD-IQ4_XS | 147.6 tok/s | — | — | 131K（`qwen4.service`） | 回退线，未改动 |
+| **ninfer**（本仓库文档化的移植） | 111.7 tok/s | 172 tok/s | — | 硬上限 262,144 | 我们自己的活，修掉 20+ 处几何/数值缺陷 |
+
+Strata 的数字来自它自己的 bench 工具（`tools/strata_bench.py`，2 次取中位数），报告在
+[docs/bench-results/2026-12-05-community-rtx-4090-qwen4-35b-a3b](docs/bench-results/2026-12-05-community-rtx-4090-qwen4-35b-a3b/README.md)，
+与同机 llama.cpp 的 147.6 tok/s 可直接对比。
+
+**一句话原因**：Strata 的引擎是**按模型形状编译**的（`-DSTRATA_GEOMETRY=q4_lite`，而
+`q4_lite.hpp` 正是这个模型：hidden 2048、40 层、16:2 头、256 专家 top-8、ff 512、hc 256、
+1 个文件内 MTP 层），所以它能把 10,240 个专家常驻显存、其余流式读；而移植线一路撞上一个又一个
+写死的形状。完整过程（含本仓库先给出的错误结论）见
+[docs/STRATA-突破-源码构建成功-20261205.md](docs/STRATA-突破-源码构建成功-20261205.md)。
+
+**ninfer 这条线的价值**：每一层都用 torch 参考逐元素验证过，修掉的 20+ 处缺陷是一份
+"把模型移植到别人的内核上到底要付什么代价"的地图；它还带着一套独立的宿主 KV 分层设计。
+但它更慢且封顶 256K，所以它是**研究记录**而不是服务路径。
+
+---
 
 ### 1. 结论速览
 
