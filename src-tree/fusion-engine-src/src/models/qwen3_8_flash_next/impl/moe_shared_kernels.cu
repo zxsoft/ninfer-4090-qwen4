@@ -21,7 +21,18 @@ constexpr int kExperts      = geometry::kExperts;
 constexpr int kTopK         = geometry::kExpertTopK;   // 10 / 8
 constexpr int kPaths        = 11;
 constexpr int kHidden       = geometry::kHidden;
-constexpr int kIntermediate = 640;
+// The shared expert's intermediate width. This was Flash-Next's 640; Qwen4's is 512, and it feeds
+// GateGeom/DownGeom below, so the shared expert read 128 rows past every gate/up weight row and
+// 128 columns past every down row -- on every layer.
+constexpr int kIntermediate = geometry::kMoeInter;
+// One thread per expert in the grouping kernels. These wrote `if (tid == 511)` / launched
+// <<<1, 512>>>, i.e. Flash-Next's expert count: on Qwen4 (256 experts) thread 511 exits at the
+// `tid >= kExperts` guard, so `active_count_ptr[0]` and the task counter were never published and
+// the routed experts contributed nothing at all.
+constexpr int kRouteWarps   = (kExperts + 31) / 32;   // 8 / 16
+constexpr unsigned kRouteWarpMask = 0xffffffffu >> (32 - kRouteWarps);
+static_assert(kRouteWarps <= 16 && (kRouteWarps & (kRouteWarps - 1)) == 0,
+              "the warp-total scan needs a power-of-two warp count");
 constexpr int kScoreRows    = kExperts + 1;
 
 using RouterGeom  = ops::detail::Bf16GemvGeometry<kExperts, kHidden>;
@@ -158,14 +169,14 @@ __global__ void moe_prefix_compact_kernel(const std::int32_t* __restrict__ count
         const int val = __shfl_up_sync(0xffffffff, warp_sum, offset);
         if (lane >= offset) { warp_sum += val; }
     }
-    __shared__ int s_warp_totals[16];
+    __shared__ int s_warp_totals[kRouteWarps];
     if (lane == 31) { s_warp_totals[warp] = warp_sum; }
     __syncthreads();
-    if (warp == 0 && lane < 16) {
+    if (warp == 0 && lane < kRouteWarps) {
         int w_sum = s_warp_totals[lane];
 #pragma unroll
-        for (int offset = 1; offset < 16; offset <<= 1) {
-            const int val = __shfl_up_sync(0xffff, w_sum, offset);
+        for (int offset = 1; offset < kRouteWarps; offset <<= 1) {
+            const int val = __shfl_up_sync(kRouteWarpMask, w_sum, offset);
             if (lane >= offset) { w_sum += val; }
         }
         s_warp_totals[lane] = w_sum;
@@ -174,7 +185,7 @@ __global__ void moe_prefix_compact_kernel(const std::int32_t* __restrict__ count
     const int base_offset = (warp > 0) ? s_warp_totals[warp - 1] : 0;
     const int exc_offset  = base_offset + warp_sum - count;
     offsets[tid]          = exc_offset;
-    if (tid == 511) { offsets[512] = exc_offset + count; }
+    if (tid == kExperts - 1) { offsets[kExperts] = exc_offset + count; }
 
     const int is_active = (count > 0) ? 1 : 0;
     int act_warp_sum    = is_active;
@@ -183,14 +194,14 @@ __global__ void moe_prefix_compact_kernel(const std::int32_t* __restrict__ count
         const int val = __shfl_up_sync(0xffffffff, act_warp_sum, offset);
         if (lane >= offset) { act_warp_sum += val; }
     }
-    __shared__ int s_act_totals[16];
+    __shared__ int s_act_totals[kRouteWarps];
     if (lane == 31) { s_act_totals[warp] = act_warp_sum; }
     __syncthreads();
-    if (warp == 0 && lane < 16) {
+    if (warp == 0 && lane < kRouteWarps) {
         int w_sum = s_act_totals[lane];
 #pragma unroll
-        for (int offset = 1; offset < 16; offset <<= 1) {
-            const int val = __shfl_up_sync(0xffff, w_sum, offset);
+        for (int offset = 1; offset < kRouteWarps; offset <<= 1) {
+            const int val = __shfl_up_sync(kRouteWarpMask, w_sum, offset);
             if (lane >= offset) { w_sum += val; }
         }
         s_act_totals[lane] = w_sum;
@@ -199,7 +210,7 @@ __global__ void moe_prefix_compact_kernel(const std::int32_t* __restrict__ count
     const int act_base = (warp > 0) ? s_act_totals[warp - 1] : 0;
     const int act_exc  = act_base + act_warp_sum - is_active;
     if (is_active) { active_experts[act_exc] = tid; }
-    if (tid == 511) {
+    if (tid == kExperts - 1) {
         active_count_ptr[0] = act_exc + is_active;
         task_counter[0]     = 0;
         task_counter[1]     = 0;
@@ -216,7 +227,7 @@ __global__ void moe_scatter_groups_kernel(const std::int32_t* __restrict__ ids,
                                           std::int32_t* __restrict__ token_to_pos, int total_items) {
     const int tid = static_cast<int>(threadIdx.x);
     if (tid >= kExperts) { return; }
-    __shared__ int s_heads[512];
+    __shared__ int s_heads[kExperts];
     s_heads[tid] = offsets[tid];
     __syncthreads();
     for (int i = tid; i < total_items; i += kExperts) {
@@ -286,12 +297,12 @@ void flash_next_moe_prefill_build_groups_mma(
     moe_histogram_kernel<<<hist_blocks, 256, 0, stream>>>(
         static_cast<const std::int32_t*>(ids.data), counts, total_items);
     CUDA_CHECK(cudaGetLastError());
-    moe_prefix_compact_kernel<<<1, 512, 0, stream>>>(
+    moe_prefix_compact_kernel<<<1, kExperts, 0, stream>>>(
         counts, offsets, static_cast<std::int32_t*>(active_experts.data),
         static_cast<std::int32_t*>(active_count.data),
         static_cast<std::int32_t*>(task_counter.data));
     CUDA_CHECK(cudaGetLastError());
-    moe_scatter_groups_kernel<<<1, 512, 0, stream>>>(
+    moe_scatter_groups_kernel<<<1, kExperts, 0, stream>>>(
         static_cast<const std::int32_t*>(ids.data), offsets,
         static_cast<std::int32_t*>(grouped_tokens.data),
         static_cast<std::int32_t*>(grouped_paths.data),

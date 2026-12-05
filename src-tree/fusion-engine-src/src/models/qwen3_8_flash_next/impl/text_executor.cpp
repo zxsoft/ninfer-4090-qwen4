@@ -11,6 +11,7 @@
 #include "ninfer/ops/scatter.h"
 
 #include <algorithm>
+#include <functional>
 #include <chrono>
 #include <cstdio>
 #include <cstdlib>
@@ -447,8 +448,27 @@ void FlashNextTextExecutor::execute_round_body(std::uint32_t batch_size,
             hi = std::max(hi, value);
             ++finite;
         }
-        std::fprintf(stderr, "[sample] rows=%d lo=%.4f hi=%.4f nan=%zu finite=%zu\n", logits.ne[0],
+        // Top-5 of the same row: an external reference (llama.cpp on the same prompt) gives the
+        // same ranking, so this is the cheapest way to say how far the model is off.
+        std::vector<std::pair<float, int>> top;
+        top.reserve(5);
+        for (std::size_t i = 0; i < probe.size(); ++i) {
+            const std::uint32_t bits = static_cast<std::uint32_t>(probe[i]) << 16U;
+            float value = 0.0F;
+            std::memcpy(&value, &bits, sizeof(value));
+            if (!std::isfinite(value)) { continue; }
+            if (top.size() < 5) {
+                top.emplace_back(value, static_cast<int>(i));
+                std::sort(top.begin(), top.end(), std::greater<>{});
+            } else if (value > top.back().first) {
+                top.back() = {value, static_cast<int>(i)};
+                std::sort(top.begin(), top.end(), std::greater<>{});
+            }
+        }
+        std::fprintf(stderr, "[sample] rows=%d lo=%.4f hi=%.4f nan=%zu finite=%zu top5=", logits.ne[0],
                      lo, hi, nan_count, finite);
+        for (const auto& [value, id] : top) { std::fprintf(stderr, " %d:%.3f", id, value); }
+        std::fprintf(stderr, "\n");
     }
 
     // 5. Sampler

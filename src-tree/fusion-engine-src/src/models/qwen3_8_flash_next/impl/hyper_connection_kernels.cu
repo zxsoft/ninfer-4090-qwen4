@@ -36,6 +36,9 @@ constexpr int kNormThreads = 256;
 // runs of the same greedy prompt.
 constexpr int kNormStepWidth = 64 * 8;
 constexpr int kNormSteps     = kHidden / kNormStepWidth;
+// Injection-gate sweep: 32 lanes x 8 bf16 per step over one full four-stream row.
+constexpr int kInjectSteps   = kConcat / (32 * 8);
+static_assert(kConcat % (32 * 8) == 0, "injection gate sweeps the concat row in whole warp-steps");
 static_assert(kHidden % kNormStepWidth == 0,
               "group-norm prefill sweeps one stream in whole 64x8 thread-steps");
 
@@ -579,9 +582,12 @@ injection_gate_prefill_kernel(
     const auto* x_token = normalized + static_cast<std::int64_t>(token) * kConcat;
     const auto* w_row   = inject_weight + static_cast<std::int64_t>(stream) * kConcat;
 
+    // 32 lanes x 8 bf16 per step: 40 steps covered Flash-Next's 10'240-wide row. On Qwen4 the row
+    // is 8'192, so this must be 32 steps -- 40 read 2'048 elements past every stream row of
+    // `normalized` and `inject_weight`, which made every layer's injection gate garbage.
     float sum = 0.0F;
-    #pragma unroll 4
-    for (int step = 0; step < 40; ++step) {
+    #pragma unroll
+    for (int step = 0; step < kInjectSteps; ++step) {
         const int chunk    = lane_id + step * 32;
         const int col_base = chunk * 8;
         const auto w_raw   = *reinterpret_cast<const ulonglong2*>(w_row + col_base);

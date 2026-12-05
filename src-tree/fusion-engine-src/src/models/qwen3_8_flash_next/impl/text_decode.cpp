@@ -789,7 +789,10 @@ void flash_next_text_prefill_chunk(const TextModelView& model, const Tensor& emb
         const std::string prefix(prefix_buf);
 
         // At layer 1: evaluate PLE neural injection and add residual
-        if (layer == 1) {
+        // NINFER_QWEN4_NO_PLE=1 skips the layer-1 PLE injection: an A/B for "is the PLE path
+        // feeding the hidden state garbage". Qwen4 is trained with PLE, so a correct PLE must
+        // hurt when removed; if the output gets clearly better without it, PLE is the defect.
+        if (layer == 1 && std::getenv("NINFER_QWEN4_NO_PLE") == nullptr) {
             emit_state("ple_gathered", gathered_ple_embedding);
             flash_next_ple_prefill_chunk(round_ws.hyper_hidden, gathered_ple_embedding, model.ple,
                                          source_slot, destination_slot,
@@ -939,24 +942,7 @@ void flash_next_text_prefill_chunk(const TextModelView& model, const Tensor& emb
         emit_state(prefix + "attn_block_output", round_ws.block_output);
         // Every layer, not just the first five: the point of this probe is to bisect where two
         // runs of the same greedy prompt first diverge, and a five-layer window cannot do that.
-        if (std::getenv("NINFER_DEBUG_SAMPLE") != nullptr) {
-            const std::size_t n = static_cast<std::size_t>(round_ws.block_output.ne[0]) *
-                                  round_ws.block_output.ne[1];
-            std::vector<std::uint16_t> host(n);
-            CUDA_CHECK(cudaMemcpyAsync(host.data(), round_ws.block_output.data,
-                                       n * sizeof(std::uint16_t), cudaMemcpyDeviceToHost, stream));
-            CUDA_CHECK(cudaStreamSynchronize(stream));
-            float lo = 0.0F, hi = 0.0F; std::size_t fin = 0, bad = 0;
-            for (std::size_t i = 0; i < n; ++i) {
-                const std::uint32_t bits = static_cast<std::uint32_t>(host[i]) << 16U;
-                float v = 0.0F; std::memcpy(&v, &bits, sizeof(v));
-                if (!std::isfinite(v)) { ++bad; continue; }
-                if (fin == 0) { lo = hi = v; } else { lo = std::min(lo, v); hi = std::max(hi, v); }
-                ++fin;
-            }
-            std::fprintf(stderr, "[out] %s layer=%zu lo=%.3f hi=%.3f bad=%zu\n", "attn_out", layer, lo,
-                         hi, bad);
-        }
+        debug_fingerprint(round_ws.block_output, "attn_out", layer, stream);
 
         // Attention hyper inject
         flash_next_hyper_inject(round_ws.block_output, round_ws.hyper_scratch.injection,
@@ -980,24 +966,7 @@ void flash_next_text_prefill_chunk(const TextModelView& model, const Tensor& emb
         flash_next_moe(round_ws.block_input, model.layers[layer].moe, round_ws.block_output,
                        workspace, stream);
         emit_state(prefix + "mlp_block_output", round_ws.block_output);
-        if (std::getenv("NINFER_DEBUG_SAMPLE") != nullptr) {
-            const std::size_t n = static_cast<std::size_t>(round_ws.block_output.ne[0]) *
-                                  round_ws.block_output.ne[1];
-            std::vector<std::uint16_t> host(n);
-            CUDA_CHECK(cudaMemcpyAsync(host.data(), round_ws.block_output.data,
-                                       n * sizeof(std::uint16_t), cudaMemcpyDeviceToHost, stream));
-            CUDA_CHECK(cudaStreamSynchronize(stream));
-            float lo = 0.0F, hi = 0.0F; std::size_t fin = 0, bad = 0;
-            for (std::size_t i = 0; i < n; ++i) {
-                const std::uint32_t bits = static_cast<std::uint32_t>(host[i]) << 16U;
-                float v = 0.0F; std::memcpy(&v, &bits, sizeof(v));
-                if (!std::isfinite(v)) { ++bad; continue; }
-                if (fin == 0) { lo = hi = v; } else { lo = std::min(lo, v); hi = std::max(hi, v); }
-                ++fin;
-            }
-            std::fprintf(stderr, "[out] %s layer=%zu lo=%.3f hi=%.3f bad=%zu\n", "mlp_out", layer, lo,
-                         hi, bad);
-        }
+        debug_fingerprint(round_ws.block_output, "mlp_out", layer, stream);
 
         // MLP hyper inject
         flash_next_hyper_inject(round_ws.block_output, round_ws.hyper_scratch.injection,

@@ -1,3 +1,108 @@
+## 第 233 轮（接手轮）：**目标达成** —— 换判据后一次揪出 12 处缺陷，模型跑通
+
+### 结论先行
+
+Qwen4-35B-A3B 在本机 ninfer 上**已能正确生成**：
+
+```
+"What is the capital of France? Answer with one word."  ->  Paris
+"2+2=? Answer with one digit."                          ->  4
+"Translate the word cat into French..."                 ->  chat
+"What is the largest planet...?"                        ->  Jupiter
+"Who wrote Romeo and Juliet...?"                        ->  Shakespeare
+"Give me three colors, comma separated."                ->  Red, blue, green.
+"用三句话解释什么是量子纠缠。"                              ->  连贯且正确的解释
+"Explain in three sentences why the sky is blue."       ->  Rayleigh scattering，正确
+thinking 模式                                            ->  "...Answer: Paris.</think>Paris" ✓
+502 token 长上下文（跨多页/多块索引）                        ->  正确概括 ✓
+```
+
+- **确定性**：同一贪心 prompt 连跑 3 次，输出 md5 完全相同（位级可复现）。
+- **吞吐**：约 **36–41 tok/s**（RTX 4090，`--no-cuda-graph` + host expert staging，
+  专家命中率约 50%，斜率法测量）。
+- 复现命令不变：
+
+```bash
+NINFER_FLASH_NEXT_DISABLE_MTP=1 NINFER_LINEAR_ROUTES=legacy \
+NINFER_FLASH_NEXT_EXPERTS_HOST=1 \
+  /tmp/build-qwen4/apps/ninfer ~/models/qwen4-self.ninfer \
+  --no-cuda-graph --prompt "What is the capital of France? Answer with one word." \
+  --max-new 16 --greedy --no-thinking
+```
+
+### 为什么之前 232 轮没解出来：判据错了
+
+前面所有"数值已正确"的结论都建立在 `bad=0`（全有限）之上。**一堆有限但每次都不一样的
+数同样是坏的。**本轮把判据换成两条，立刻见效：
+
+1. **确定性**：同一 prompt + `--greedy` 跑 N 次，logits 指纹与 token id 必须逐字节一致；
+2. **外部真值/参考实现**：把引擎张量落盘，与 torch 参考逐元素比；或与 llama.cpp
+   （`~/models/Qwen4-35B-A3B-UD-IQ4_XS`，走 8099 端口的 `/completion`）逐 token 比。
+
+第一个动作就是"同一条命令连跑 3 次"：首 token 分别是 974 / 97527 / 104220。
+**prefill 本身就不确定**——这一条足以推翻此前所有"正确"的判断。
+
+### 本轮修掉的 12 处缺陷（全部是 Flash-Next 几何残留）
+
+| # | 位置 | 残留 | Qwen4 应为 | 后果 |
+|---|---|---|---|---|
+| 1 | `hyper_connection_kernels.cu` group_norm_prefill 两个循环 | `step < 5`（=4×64×8=2'560） | `kHidden/512` | 每 stream 多扫 512 列，最后一个 token 读越界；sum 按 2'560 求和却除以 2'048。initcheck 在 block(23,0,0) 精确印证 |
+| 2 | `gdn_kernels.cu` output_gate grid.x | `48` | `kGdnValueHeads`=32 | 多出的 16 个 block 去写**下一个 token 的 head 0..15**，与正当 block 写-写竞争 → 每次结果不同 |
+| 3 | `gdn_kernels.cu` controls_kernel | `2560`/`head+48`/`batch*48`/grid 6 | `kHidden`/`kValueHeads` | `g` 越界写压到相邻 `beta`，beta 出现 -284 这种 sigmoid 不可能的值 |
+| 4 | `gdn.cpp` GDN prefill key 提取偏移 | `kQsaQkv`(4'096) | `kGdnKeyHeads*kGdnKeyDim`(2'048) | key 一直读的是 value 的前半段（conv 的 q\|k\|v 布局由 `conv_split_kernel` 写侧证实） |
+| 5 | `ple_decode_kernels.cu` ple_gate_norm | `kStreamDims 2'560`/`/2560.0F`/`kInvSqrt2560` | `kHidden` | stream 3 扫到 10'239，越出 2'048 列 → 第 1 层 PLE 注入污染全链路 |
+| 6 | `hyper_connection_kernels.cu` prefill down/up MMA 几何 | `<320,10240>` / `<10240,320>` + 行数/输出步长 | `<256,8192>` / `<8192,256>` | 权重行、K 维、输出行数全错 |
+| 7 | `moe_kernels.cu` down decode 的 scale 平面 | `m_tile*10`、`lane<10` | `kMoeInter/64`=8 | 把 K 512..639 这段不存在的 K 拉进点积，并越界读激活/scale |
+| 8 | `moe_kernels.cu` prefill NVFP4 行宽 | `1280/320/160/164/40` 等 ~75 处 | `kHidden/2`、`kMoeInter/2`、`kHidden/16` … | 专家行宽错位（当前配置走 decode 分支，属修好备用） |
+| 9 | `moe_kernels.cu` / `moe_shared_kernels.cu` 分组内核 | 线程数/grid 写死 `512` 与 `tid==511` | `kExperts`=256 | Qwen4 下第 511 号线程在入口即 return，`active_count`/task_counter 永不发布 |
+| 10 | `moe_shared_kernels.cu` 共享专家中间宽度 | `kIntermediate=640` | `kMoeInter`=512 | 共享专家每行越界读 128 行，每层都错 |
+| 11 | `moe_route.cu` `fused_select_token` | `local[16]`、`item<16`（=kExperts/32 for 512） | `kScoresPerLane`=8 | **关键**：从 257 行的分数行里读到 511，把不存在的 id 当专家选走 → 路由专家"量级对、内容全错" |
+| 12 | 容器/配方 a_log、dt_bias | 存 `fp32` 但引擎按 `BF16` 读 | bf16 | `g = -exp(A_log)*softplus(...)` 全错（g 与参考相关系数 -0.07；按"fp32 字节当 bf16 读"重算 corr=+1.000000） |
+
+另有两处**结构性问题**值得记下：
+
+- `binder.find()` 对 `text/layers/N/gdn/a_log` 返回空 → `bind_gdn` 的 `declared()`
+  回退到 BF16，**dtype 声明被静默忽略**。加载器又只做原样字节拷贝、不做转换，
+  于是"格式不符"变成静默错误而不是响亮拒绝。建议后续让它转换或拒绝。
+- `flash_next_moe` 每次只处理 **≤8 token 的切片**（`kFlashNextRouteDecodeMaxTokens`），
+  所以 `tokens > 8` 的 prefill MoE 分支在当前配置下是死代码——按"字面量残留"排查时
+  必须先确认改动是否在热路径上，否则会白改一堆。
+
+### 验证手段（可复用）
+
+- 逐层确定性分叉：`NINFER_DEBUG_SAMPLE=1` 打印全 40 层 `[out] <stage> layer=N lo/hi`，
+  两次运行 diff，**第一条不同的行就是分叉点**。
+- 张量落盘：`NINFER_DUMP_TENSORS=/tmp/q4d`，配合 `NINFER_DEBUG_GDN=1` 导出 GDN 各阶段，
+  用 torch 参考逐元素比（本轮通过它验证了 prepare/投影/卷积/q-k-v/g/beta/递推、
+  以及第 3 层 QSA 注意力，误差均在 bf16 舍入量级）。
+- 权重级比对：`q4-wcheck.py` 把容器权重与 HF safetensors 逐字节比（bf16 张量当时全绿，
+  只有 a_log/dt_bias 因 fp32 而错位）。
+- NVFP4 银行解量化：布局是**平面优先**（全部 codes → 全部 scales → 全部 fp32 divisor），
+  codes 行主序、每 K16 组 8 字节、低半字节在前；scales 走
+  `(m_tile*KTiles + k_tile)*512 + (row%32)*16 + (row/32)*4 + lane` 的 swizzle。
+  按此解量化容器专家 0 与 HF bf16 的相关系数 **+0.995**（4-bit 量化误差量级正常）。
+- 外部真值：llama.cpp `llama-server --jinja` 的 `/v1/chat/completions`（带 logprobs）
+  与 `/completion`（`n_probs`），可给同一 prompt 的 top-5 与完整续写。
+  注意：我们的 `--no-thinking` 会**多插一个控制 token**（prompt 24 vs llama.cpp 的 23），
+  做严格对照时要用同一模式。
+
+### 门禁脚本
+
+`q4-gate.sh`（本会话工作目录）把三件事固化成回归闸：确定性、5 条事实问答、
+吞吐斜率。修复后三项全绿。
+
+### 仍未做（下一步建议）
+
+1. 用修好的配方**重新产出一次容器**（当前 `qwen4-self.ninfer` 是就地补丁过的：
+   60 个 a_log/dt_bias 对象改成真 bf16、`bytes` 132→64 等长改写）。
+   配方已补 `a_log/dt_bias -> bf16`，重转即不再需要手工补丁。
+2. 开 CUDA Graph（去掉 `--no-cuda-graph`）测吞吐上限；当前约 36–41 tok/s 是 eager 路径。
+3. MTP / DFlash2 投机（`NINFER_FLASH_NEXT_DISABLE_MTP` 目前是关的）——几何通了之后可试。
+4. 把 `flash_next_moe` 的 wide arm 修好（目前 `NINFER_FLASH_NEXT_MOE_WIDE_ARM=1` 会产出
+   负 token id），那样 prefill MoE 可走已修好的 prefill 内核，可能更快。
+
+---
+
 ## 第 231–232 轮：又排除 4 项（累计 24 项）
 
 | 试验 | 结果 |

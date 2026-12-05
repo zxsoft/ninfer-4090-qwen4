@@ -39,9 +39,50 @@ using GateSchedule =
 using DownGeometry = ops::detail::Nvfp4GemvGeometry<geometry::kHidden, geometry::kMoeInter>;
 
 constexpr int kHidden       = geometry::kHidden;
+constexpr int kExperts      = geometry::kExperts;
 constexpr int kIntermediate = geometry::kMoeInter;
+
+// Packed-layout strides of an NVFP4 expert bank. Every one of these was written against
+// Flash-Next's geometry and left as a literal, so on Qwen4 (kHidden 2'048, kMoeInter 512) the
+// expert kernels walked rows that belong to the next one:
+//   kHiCodes  bytes per gate_up row  (K = kHidden, 2 values per byte)   1280 -> 1024
+//   kHiScale  scale bytes per gate_up row (one per 16-K block)           160 ->  128
+//   kHiScalePad the bank-conflict padding the staging kernel adds         164 ->  132
+//   kHiTiles  scale tiles per gate_up row (4 bytes each)                   40 ->   32
+//   kHiU4     uint4 per bf16 hidden row, for the activation staging       320 ->  256
+//   kDnCodes  bytes per down row     (K = kMoeInter)                      320 ->  256
+//   kDnScale  scale bytes per down row                                     40 ->   32
+constexpr int kHiCodes      = geometry::kHidden / 2;
+constexpr int kHiScale      = geometry::kHidden / 16;
+constexpr int kHiScalePad   = kHiScale + 4;
+constexpr int kHiTiles      = kHiScale / 4;
+constexpr int kHiU4         = geometry::kHidden / 8;
+constexpr int kDnCodes      = geometry::kMoeInter / 2;
+constexpr int kDnScale      = geometry::kMoeInter / 16;
+// K16 groups along a down row and the 4-group scale tiles that cover them. Down's K is
+// kMoeInter, so Qwen4 has 32 groups (8 tiles) where Flash-Next had 40 (10). The decode down
+// kernel guarded its scale-tile load with a literal 10 and laid the scale plane out with
+// `m_tile * 10`: on Qwen4 that pulled tiles 8 and 9 -- K 512..639, past the row -- into the dot
+// product and read the activation and scale planes out of bounds.
+constexpr int kDnGroups     = geometry::kMoeInter / 16;
+constexpr int kDnKTiles     = kDnGroups / 4;
+static_assert(kDnGroups % 4 == 0, "down scale tiles hold four K16 groups");
+constexpr int kDnScaleTasks = 16 * (kDnScale / 4);
+
+// Refactor equivalence proof for the geometry this tree was ported for: if any formula drifts the
+// build fails instead of a Flash-Next artifact decoding from the wrong offsets.
+#ifndef NINFER_QWEN4_GEOMETRY
+static_assert(kHiCodes == 1280 && kHiScale == 160 && kHiScalePad == 164 && kHiTiles == 40);
+static_assert(kHiU4 == 320 && kDnCodes == 320 && kDnScale == 40 && kDnScaleTasks == 160);
+#else
+static_assert(kHiCodes == 1024 && kHiScale == 128 && kHiScalePad == 132 && kHiTiles == 32);
+static_assert(kHiU4 == 256 && kDnCodes == 256 && kDnScale == 32 && kDnScaleTasks == 128);
+#endif
+
 constexpr int kTopK         = geometry::kExpertTopK;   // 10 / 8
 constexpr int kPaths        = kTopK + 1;
+constexpr int kRouteWarps   = (geometry::kExperts + 31) / 32;   // 8 / 16
+constexpr unsigned kRouteWarpMask = 0xffffffffu >> (32 - kRouteWarps);
 constexpr int kDownWarps    = 8;
 // Path-per-warp decode down kernel: one CTA per (row, token); warps 0..9 own the ten routed
 // paths and warp 10 the shared expert, so the CTA is exactly the eleven partials one row needs.
@@ -230,7 +271,7 @@ __device__ __forceinline__ std::int64_t down_scale_row_base(int row) {
     const int row_inner    = row % 128;
     const int row_mod32    = row_inner & 31;
     const int row_quartile = row_inner >> 5;
-    return static_cast<std::int64_t>(m_tile * 10) * 512 + row_mod32 * 16 + row_quartile * 4;
+    return static_cast<std::int64_t>(m_tile * kDnKTiles) * 512 + row_mod32 * 16 + row_quartile * 4;
 }
 
 // One K16 group of one NVFP4 down row against its 16 BF16 activations. Even columns feed sum0
@@ -294,9 +335,10 @@ __device__ __forceinline__ float down_routed_path_value(
     // IEEE division on purpose: a reciprocal intrinsic would change the coefficient bits.
     const float inverse = 1.0F / expert_divisors[expert];
 
-    // Lanes 0..9 load the 10 scale words (tiles 0..9) for this row
+    // The first half of the warp covers 32 K16 groups = 8 scale tiles; only the tiles that exist
+    // in this geometry may be loaded, the rest stay zero so their contribution vanishes.
     std::uint32_t my_tile = 0;
-    if (lane < 10) {
+    if (lane < kDnKTiles) {
         const std::int64_t off = scale_row_base + static_cast<std::int64_t>(lane) * 512;
         my_tile = *reinterpret_cast<const std::uint32_t*>(exp_scales + off);
     }
@@ -512,7 +554,11 @@ __global__ void flash_next_moe_prefill_build_groups_kernel(
     std::int32_t* __restrict__ task_counter,
     int tokens) {
     const int tid = static_cast<int>(threadIdx.x);
-    if (tid >= 512) { return; }
+    // One thread per expert: this guard, the sentinel write and the shared head array were all
+    // pinned to Flash-Next's 512 experts. On Qwen4 thread 511 never runs, so the closing
+    // `expert_offsets[kExperts]`, `active_count_ptr[0]` and the task counter were never written and
+    // every routed expert silently dropped out of the MoE.
+    if (tid >= kExperts) { return; }
 
     const int total_items = tokens * kTopK;
 
@@ -536,15 +582,15 @@ __global__ void flash_next_moe_prefill_build_groups_kernel(
         if (lane >= offset) warp_sum += val;
     }
 
-    __shared__ int s_warp_totals[16];
+    __shared__ int s_warp_totals[kRouteWarps];
     if (lane == 31) { s_warp_totals[warp] = warp_sum; }
     __syncthreads();
 
-    if (warp == 0 && lane < 16) {
+    if (warp == 0 && lane < kRouteWarps) {
         int w_sum = s_warp_totals[lane];
         #pragma unroll
-        for (int offset = 1; offset < 16; offset <<= 1) {
-            const int val = __shfl_up_sync(0xffff, w_sum, offset);
+        for (int offset = 1; offset < kRouteWarps; offset <<= 1) {
+            const int val = __shfl_up_sync(kRouteWarpMask, w_sum, offset);
             if (lane >= offset) w_sum += val;
         }
         s_warp_totals[lane] = w_sum;
@@ -555,8 +601,8 @@ __global__ void flash_next_moe_prefill_build_groups_kernel(
     const int exc_offset  = base_offset + warp_sum - count;
     expert_offsets[tid]   = exc_offset;
 
-    if (tid == 511) {
-        expert_offsets[512] = exc_offset + count;
+    if (tid == kExperts - 1) {
+        expert_offsets[kExperts] = exc_offset + count;
     }
 
     // 3. Compact active experts list using prefix scan of (count > 0)
@@ -589,7 +635,7 @@ __global__ void flash_next_moe_prefill_build_groups_kernel(
         active_experts[act_exc_offset] = tid;
     }
 
-    if (tid == 511) {
+    if (tid == kExperts - 1) {
         active_count_ptr[0] = act_exc_offset + is_active;
         task_counter[0]     = 0;
         task_counter[1]     = 0;
@@ -598,11 +644,11 @@ __global__ void flash_next_moe_prefill_build_groups_kernel(
     }
 
     // 4. Deterministic O(N) cooperative placement using shared memory integer atomic offsets
-    __shared__ int s_heads[512];
+    __shared__ int s_heads[kExperts];
     s_heads[tid] = exc_offset;
     __syncthreads();
 
-    for (int i = tid; i < total_items; i += 512) {
+    for (int i = tid; i < total_items; i += kExperts) {
         const int expert = ids[i];
         const int pos    = atomicAdd(&s_heads[expert], 1);
         grouped_tokens[pos]  = i / kTopK;
@@ -642,8 +688,8 @@ __global__ __launch_bounds__(256, 4) void flash_next_moe_prefill_gate_up_kernel(
     if (row_base >= kIntermediate) { return; }
 
     constexpr int kBatch = 4;
-    __shared__ uint4 s_input[kBatch][320];          // 20.48 KB
-    __shared__ std::uint8_t s_gate_scales[16][160]; // 2.56 KB
+    __shared__ uint4 s_input[kBatch][kHiU4];          // 20.48 KB
+    __shared__ std::uint8_t s_gate_scales[16][kHiScale]; // 2.56 KB
 
     for (int act_idx = static_cast<int>(blockIdx.y); act_idx < total_active; act_idx += static_cast<int>(gridDim.y)) {
         const int expert      = active_experts[act_idx];
@@ -668,7 +714,7 @@ __global__ __launch_bounds__(256, 4) void flash_next_moe_prefill_gate_up_kernel(
             const int row_inner    = row % 128;
             const int row_mod32    = row_inner & 31;
             const int row_quartile = row_inner >> 5;
-            const std::int64_t off = static_cast<std::int64_t>(m_tile * 40 + tile) * 512 +
+            const std::int64_t off = static_cast<std::int64_t>(m_tile * kHiTiles + tile) * 512 +
                                      row_mod32 * 16 + row_quartile * 4;
 
             const std::uint32_t word = *reinterpret_cast<const std::uint32_t*>(scales_base + off);
@@ -683,9 +729,9 @@ __global__ __launch_bounds__(256, 4) void flash_next_moe_prefill_gate_up_kernel(
             const int batch_tokens = min(kBatch, token_count - token_base);
 
             // 2. Cooperative single stage of ALL 2560 input channels for up to 4 tokens
-            for (int i = tid; i < batch_tokens * 320; i += 256) {
-                const int b_idx = i / 320;
-                const int u4    = i % 320;
+            for (int i = tid; i < batch_tokens * kHiU4; i += 256) {
+                const int b_idx = i / kHiU4;
+                const int u4    = i % kHiU4;
                 const int token = grouped_tokens[start_idx + token_base + b_idx];
                 const auto* src = input + static_cast<std::int64_t>(token) * kHidden + u4 * 8;
                 s_input[b_idx][u4] = *reinterpret_cast<const uint4*>(src);
@@ -810,11 +856,11 @@ __global__ __launch_bounds__(128, 4) void flash_next_moe_prefill_gate_up_mma_ker
     // not apply to any entity"); __align__ is the same alignment spelled with the CUDA keyword.
     extern __shared__ __align__(16) std::uint8_t s_dyn_mem[];
     auto* s_w_codes    = s_dyn_mem;                          // 32 * 1280 = 40960 bytes
-    auto* s_w_scales   = s_dyn_mem + 40960;                  // 32 * 164 = 5248 bytes
-    auto* s_a_codes_0  = s_dyn_mem + 40960 + 5248;           // 16 * 1280 = 20480 bytes
-    auto* s_a_scales_0 = s_dyn_mem + 40960 + 5248 + 20480;   // 16 * 164 = 2624 bytes
-    auto* s_a_codes_1  = s_dyn_mem + 40960 + 5248 + 20480 + 2624; // 16 * 1280 = 20480 bytes
-    auto* s_a_scales_1 = s_dyn_mem + 40960 + 5248 + 20480 + 2624 + 20480; // 16 * 164 = 2624 bytes
+    auto* s_w_scales   = s_dyn_mem + (32 * kHiCodes);                  // 32 * 164 = 5248 bytes
+    auto* s_a_codes_0  = s_dyn_mem + (32 * kHiCodes) + (32 * kHiScalePad);           // 16 * 1280 = 20480 bytes
+    auto* s_a_scales_0 = s_dyn_mem + (32 * kHiCodes) + (32 * kHiScalePad) + (16 * kHiCodes);   // 16 * 164 = 2624 bytes
+    auto* s_a_codes_1  = s_dyn_mem + (32 * kHiCodes) + (32 * kHiScalePad) + (16 * kHiCodes) + (16 * kHiScalePad); // 16 * 1280 = 20480 bytes
+    auto* s_a_scales_1 = s_dyn_mem + (32 * kHiCodes) + (32 * kHiScalePad) + (16 * kHiCodes) + (16 * kHiScalePad) + (16 * kHiCodes); // 16 * 164 = 2624 bytes
 
     const auto* exp_codes  = expert_codes + static_cast<std::uint64_t>(expert) * code_stride;
     const auto* exp_scales = expert_scales + static_cast<std::uint64_t>(expert) * scale_stride;
@@ -832,21 +878,21 @@ __global__ __launch_bounds__(128, 4) void flash_next_moe_prefill_gate_up_mma_ker
     if constexpr (kAsyncStaging) {
         // Lever A: Cooperatively stage 32 rows of weights via direct hardware cp.async
         #pragma unroll
-        for (int i = tid * 16; i < 32 * 1280; i += 128 * 16) {
-            const int row = i / 1280;
-            const int col = i - row * 1280;
+        for (int i = tid * 16; i < 32 * kHiCodes; i += 128 * 16) {
+            const int row = i / kHiCodes;
+            const int col = i - row * kHiCodes;
             const int m_grp = row >> 4;   // 0 or 1
             const int r_in  = row & 15;   // 0..15
             const int p_off = m_grp * 8 + (r_in & 7);
             const int global_row = (r_in < 8) ? (pair_base + p_off) : (pair_base + p_off + kIntermediate);
             ops::cp_async<16, ops::Cache::cg>(s_w_codes + i,
-                                              exp_codes + static_cast<std::int64_t>(global_row) * 1280 + col);
+                                              exp_codes + static_cast<std::int64_t>(global_row) * kHiCodes + col);
         }
 
         #pragma unroll
-        for (int i = tid; i < 32 * 40; i += 128) {
-            const int row  = i / 40;
-            const int tile = i - row * 40;
+        for (int i = tid; i < 32 * kHiTiles; i += 128) {
+            const int row  = i / kHiTiles;
+            const int tile = i - row * kHiTiles;
             const int m_grp = row >> 4;
             const int r_in  = row & 15;
             const int p_off = m_grp * 8 + (r_in & 7);
@@ -855,38 +901,38 @@ __global__ __launch_bounds__(128, 4) void flash_next_moe_prefill_gate_up_mma_ker
             const int row_inner  = global_row % 128;
             const int row_mod32  = row_inner & 31;
             const int row_quart  = row_inner >> 5;
-            const std::int64_t off = static_cast<std::int64_t>(m_tile * 40 + tile) * 512 +
+            const std::int64_t off = static_cast<std::int64_t>(m_tile * kHiTiles + tile) * 512 +
                                      row_mod32 * 16 + row_quart * 4;
-            ops::cp_async<4, ops::Cache::ca>(s_w_scales + row * 164 + tile * 4,
+            ops::cp_async<4, ops::Cache::ca>(s_w_scales + row * kHiScalePad + tile * 4,
                                              exp_scales + off);
         }
 
         // Lever B: Co-issue chunk-0 activations into Buffer 0 concurrently with weights
         #pragma unroll
-        for (int i = tid * 16; i < 16 * 1280; i += 128 * 16) {
-            const int tok_idx = i / 1280;
-            const int col     = i - tok_idx * 1280;
+        for (int i = tid * 16; i < 16 * kHiCodes; i += 128 * 16) {
+            const int tok_idx = i / kHiCodes;
+            const int col     = i - tok_idx * kHiCodes;
             if (tok_idx < count) {
                 const int pos = offset + tok_idx;
                 const int tok = grouped_tokens[pos];
                 ops::cp_async<16, ops::Cache::ca>(s_a_codes_0 + i,
-                                                  act_codes + static_cast<std::int64_t>(tok) * 1280 + col);
+                                                  act_codes + static_cast<std::int64_t>(tok) * kHiCodes + col);
             } else {
                 *reinterpret_cast<uint4*>(s_a_codes_0 + i) = make_uint4(0, 0, 0, 0);
             }
         }
 
         #pragma unroll
-        for (int i = tid; i < 16 * 40; i += 128) {
-            const int tok_idx = i / 40;
-            const int tile    = i - tok_idx * 40;
+        for (int i = tid; i < 16 * kHiTiles; i += 128) {
+            const int tok_idx = i / kHiTiles;
+            const int tile    = i - tok_idx * kHiTiles;
             if (tok_idx < count) {
                 const int pos = offset + tok_idx;
                 const int tok = grouped_tokens[pos];
-                ops::cp_async<4, ops::Cache::ca>(s_a_scales_0 + tok_idx * 164 + tile * 4,
-                                                 act_scales + static_cast<std::int64_t>(tok) * 160 + tile * 4);
+                ops::cp_async<4, ops::Cache::ca>(s_a_scales_0 + tok_idx * kHiScalePad + tile * 4,
+                                                 act_scales + static_cast<std::int64_t>(tok) * kHiScale + tile * 4);
             } else {
-                *reinterpret_cast<std::uint32_t*>(s_a_scales_0 + tok_idx * 164 + tile * 4) = 0;
+                *reinterpret_cast<std::uint32_t*>(s_a_scales_0 + tok_idx * kHiScalePad + tile * 4) = 0;
             }
         }
 
@@ -905,30 +951,30 @@ __global__ __launch_bounds__(128, 4) void flash_next_moe_prefill_gate_up_mma_ker
             const int next_chunk = t_chunk + 16;
             if (next_chunk < count) {
                 #pragma unroll
-                for (int i = tid * 16; i < 16 * 1280; i += 128 * 16) {
-                    const int tok_idx = i / 1280;
-                    const int col     = i - tok_idx * 1280;
+                for (int i = tid * 16; i < 16 * kHiCodes; i += 128 * 16) {
+                    const int tok_idx = i / kHiCodes;
+                    const int col     = i - tok_idx * kHiCodes;
                     if (next_chunk + tok_idx < count) {
                         const int pos = offset + next_chunk + tok_idx;
                         const int tok = grouped_tokens[pos];
                         ops::cp_async<16, ops::Cache::ca>(next_a_codes + i,
-                                                          act_codes + static_cast<std::int64_t>(tok) * 1280 + col);
+                                                          act_codes + static_cast<std::int64_t>(tok) * kHiCodes + col);
                     } else {
                         *reinterpret_cast<uint4*>(next_a_codes + i) = make_uint4(0, 0, 0, 0);
                     }
                 }
 
                 #pragma unroll
-                for (int i = tid; i < 16 * 40; i += 128) {
-                    const int tok_idx = i / 40;
-                    const int tile    = i - tok_idx * 40;
+                for (int i = tid; i < 16 * kHiTiles; i += 128) {
+                    const int tok_idx = i / kHiTiles;
+                    const int tile    = i - tok_idx * kHiTiles;
                     if (next_chunk + tok_idx < count) {
                         const int pos = offset + next_chunk + tok_idx;
                         const int tok = grouped_tokens[pos];
-                        ops::cp_async<4, ops::Cache::ca>(next_a_scales + tok_idx * 164 + tile * 4,
-                                                         act_scales + static_cast<std::int64_t>(tok) * 160 + tile * 4);
+                        ops::cp_async<4, ops::Cache::ca>(next_a_scales + tok_idx * kHiScalePad + tile * 4,
+                                                         act_scales + static_cast<std::int64_t>(tok) * kHiScale + tile * 4);
                     } else {
-                        *reinterpret_cast<std::uint32_t*>(next_a_scales + tok_idx * 164 + tile * 4) = 0;
+                        *reinterpret_cast<std::uint32_t*>(next_a_scales + tok_idx * kHiScalePad + tile * 4) = 0;
                     }
                 }
                 ops::cp_commit();
@@ -939,26 +985,26 @@ __global__ __launch_bounds__(128, 4) void flash_next_moe_prefill_gate_up_mma_ker
 
             if (cur_batch > 0) {
                 float accumulators[4] = {0.0f, 0.0f, 0.0f, 0.0f};
-                const auto* warp_w_codes  = s_w_codes + warp_m * (16 * 1280);
-                const auto* warp_w_scales = s_w_scales + warp_m * (16 * 164);
-                const auto* warp_a_codes  = curr_a_codes + warp_n * (8 * 1280);
-                const auto* warp_a_scales = curr_a_scales + warp_n * (8 * 164);
+                const auto* warp_w_codes  = s_w_codes + warp_m * (16 * kHiCodes);
+                const auto* warp_w_scales = s_w_scales + warp_m * (16 * kHiScalePad);
+                const auto* warp_a_codes  = curr_a_codes + warp_n * (8 * kHiCodes);
+                const auto* warp_a_scales = curr_a_scales + warp_n * (8 * kHiScalePad);
 
                 #pragma unroll 4
-                for (int k64 = 0; k64 < 40; ++k64) {
+                for (int k64 = 0; k64 < kHiTiles; ++k64) {
                     unsigned a[4];
                     unsigned b[2];
 
                     const int a_row = a_row_offset;
-                    const auto* a_addr = warp_w_codes + a_row * 1280 + k64 * 32 + a_column_byte;
+                    const auto* a_addr = warp_w_codes + a_row * kHiCodes + k64 * 32 + a_column_byte;
                     ops::ldmatrix_x4(a[0], a[1], a[2], a[3], ops::smem_addr(a_addr));
 
                     const int b_row = b_row_offset;
-                    const auto* b_addr = warp_a_codes + b_row * 1280 + k64 * 32 + b_column_byte;
+                    const auto* b_addr = warp_a_codes + b_row * kHiCodes + k64 * 32 + b_column_byte;
                     ops::ldmatrix_x2(b[0], b[1], ops::smem_addr(b_addr));
 
-                    const uint32_t sfa = *reinterpret_cast<const uint32_t*>(warp_w_scales + sfa_row * 164 + k64 * 4);
-                    const uint32_t sfb = *reinterpret_cast<const uint32_t*>(warp_a_scales + sfb_row * 164 + k64 * 4);
+                    const uint32_t sfa = *reinterpret_cast<const uint32_t*>(warp_w_scales + sfa_row * kHiScalePad + k64 * 4);
+                    const uint32_t sfb = *reinterpret_cast<const uint32_t*>(warp_a_scales + sfb_row * kHiScalePad + k64 * 4);
 
                     ops::mma_nvfp4_e4m3(accumulators[0], accumulators[1], accumulators[2], accumulators[3],
                                        a[0], a[1], a[2], a[3], b[0], b[1], sfa, sfb);
@@ -1001,23 +1047,23 @@ __global__ __launch_bounds__(128, 4) void flash_next_moe_prefill_gate_up_mma_ker
 
         // Cooperatively load 32 rows of weights (40960 bytes) across all 128 threads (20 iterations)
         #pragma unroll
-        for (int i = tid * 16; i < 32 * 1280; i += 128 * 16) {
-            const int row = i / 1280;
-            const int col = i - row * 1280;
+        for (int i = tid * 16; i < 32 * kHiCodes; i += 128 * 16) {
+            const int row = i / kHiCodes;
+            const int col = i - row * kHiCodes;
             const int m_grp = row >> 4;   // 0 or 1
             const int r_in  = row & 15;   // 0..15
             const int p_off = m_grp * 8 + (r_in & 7);
             const int global_row = (r_in < 8) ? (pair_base + p_off) : (pair_base + p_off + kIntermediate);
             *reinterpret_cast<uint4*>(s_w_codes + i) =
-                *reinterpret_cast<const uint4*>(exp_codes + static_cast<std::int64_t>(global_row) * 1280 + col);
+                *reinterpret_cast<const uint4*>(exp_codes + static_cast<std::int64_t>(global_row) * kHiCodes + col);
         }
 
         // Cooperatively unpack 1280 scale words (5120 bytes) across all 128 threads (10 iterations)
         // Stored with 164-byte row stride (41 words, coprime with 32 banks) to eliminate bank conflicts.
         #pragma unroll
-        for (int i = tid; i < 32 * 40; i += 128) {
-            const int row  = i / 40;
-            const int tile = i - row * 40;
+        for (int i = tid; i < 32 * kHiTiles; i += 128) {
+            const int row  = i / kHiTiles;
+            const int tile = i - row * kHiTiles;
             const int m_grp = row >> 4;
             const int r_in  = row & 15;
             const int p_off = m_grp * 8 + (r_in & 7);
@@ -1026,9 +1072,9 @@ __global__ __launch_bounds__(128, 4) void flash_next_moe_prefill_gate_up_mma_ker
             const int row_inner  = global_row % 128;
             const int row_mod32  = row_inner & 31;
             const int row_quart  = row_inner >> 5;
-            const std::int64_t off = static_cast<std::int64_t>(m_tile * 40 + tile) * 512 +
+            const std::int64_t off = static_cast<std::int64_t>(m_tile * kHiTiles + tile) * 512 +
                                      row_mod32 * 16 + row_quart * 4;
-            *reinterpret_cast<std::uint32_t*>(s_w_scales + row * 164 + tile * 4) =
+            *reinterpret_cast<std::uint32_t*>(s_w_scales + row * kHiScalePad + tile * 4) =
                 *reinterpret_cast<const std::uint32_t*>(exp_scales + off);
         }
         __syncthreads();
@@ -1036,30 +1082,30 @@ __global__ __launch_bounds__(128, 4) void flash_next_moe_prefill_gate_up_mma_ker
         for (int t_chunk = 0; t_chunk < count; t_chunk += 16) {
             // Cooperatively load 16 tokens of activations across all 128 threads
             #pragma unroll
-            for (int i = tid * 16; i < 16 * 1280; i += 128 * 16) {
-                const int tok_idx = i / 1280;
-                const int col     = i - tok_idx * 1280;
+            for (int i = tid * 16; i < 16 * kHiCodes; i += 128 * 16) {
+                const int tok_idx = i / kHiCodes;
+                const int col     = i - tok_idx * kHiCodes;
                 if (t_chunk + tok_idx < count) {
                     const int pos = offset + t_chunk + tok_idx;
                     const int tok = grouped_tokens[pos];
                     *reinterpret_cast<uint4*>(s_a_codes + i) =
-                        *reinterpret_cast<const uint4*>(act_codes + static_cast<std::int64_t>(tok) * 1280 + col);
+                        *reinterpret_cast<const uint4*>(act_codes + static_cast<std::int64_t>(tok) * kHiCodes + col);
                 } else {
                     *reinterpret_cast<uint4*>(s_a_codes + i) = make_uint4(0, 0, 0, 0);
                 }
             }
 
             #pragma unroll
-            for (int i = tid; i < 16 * 40; i += 128) {
-                const int tok_idx = i / 40;
-                const int tile    = i - tok_idx * 40;
+            for (int i = tid; i < 16 * kHiTiles; i += 128) {
+                const int tok_idx = i / kHiTiles;
+                const int tile    = i - tok_idx * kHiTiles;
                 if (t_chunk + tok_idx < count) {
                     const int pos = offset + t_chunk + tok_idx;
                     const int tok = grouped_tokens[pos];
-                    *reinterpret_cast<std::uint32_t*>(s_a_scales + tok_idx * 164 + tile * 4) =
-                        *reinterpret_cast<const std::uint32_t*>(act_scales + static_cast<std::int64_t>(tok) * 160 + tile * 4);
+                    *reinterpret_cast<std::uint32_t*>(s_a_scales + tok_idx * kHiScalePad + tile * 4) =
+                        *reinterpret_cast<const std::uint32_t*>(act_scales + static_cast<std::int64_t>(tok) * kHiScale + tile * 4);
                 } else {
-                    *reinterpret_cast<std::uint32_t*>(s_a_scales + tok_idx * 164 + tile * 4) = 0;
+                    *reinterpret_cast<std::uint32_t*>(s_a_scales + tok_idx * kHiScalePad + tile * 4) = 0;
                 }
             }
             __syncthreads();
@@ -1069,26 +1115,26 @@ __global__ __launch_bounds__(128, 4) void flash_next_moe_prefill_gate_up_mma_ker
 
             if (cur_batch > 0) {
                 float accumulators[4] = {0.0f, 0.0f, 0.0f, 0.0f};
-                const auto* warp_w_codes  = s_w_codes + warp_m * (16 * 1280);
-                const auto* warp_w_scales = s_w_scales + warp_m * (16 * 164);
-                const auto* warp_a_codes  = s_a_codes + warp_n * (8 * 1280);
-                const auto* warp_a_scales = s_a_scales + warp_n * (8 * 164);
+                const auto* warp_w_codes  = s_w_codes + warp_m * (16 * kHiCodes);
+                const auto* warp_w_scales = s_w_scales + warp_m * (16 * kHiScalePad);
+                const auto* warp_a_codes  = s_a_codes + warp_n * (8 * kHiCodes);
+                const auto* warp_a_scales = s_a_scales + warp_n * (8 * kHiScalePad);
 
                 #pragma unroll 4
-                for (int k64 = 0; k64 < 40; ++k64) {
+                for (int k64 = 0; k64 < kHiTiles; ++k64) {
                     unsigned a[4];
                     unsigned b[2];
 
                     const int a_row = a_row_offset;
-                    const auto* a_addr = warp_w_codes + a_row * 1280 + k64 * 32 + a_column_byte;
+                    const auto* a_addr = warp_w_codes + a_row * kHiCodes + k64 * 32 + a_column_byte;
                     ops::ldmatrix_x4(a[0], a[1], a[2], a[3], ops::smem_addr(a_addr));
 
                     const int b_row = b_row_offset;
-                    const auto* b_addr = warp_a_codes + b_row * 1280 + k64 * 32 + b_column_byte;
+                    const auto* b_addr = warp_a_codes + b_row * kHiCodes + k64 * 32 + b_column_byte;
                     ops::ldmatrix_x2(b[0], b[1], ops::smem_addr(b_addr));
 
-                    const uint32_t sfa = *reinterpret_cast<const uint32_t*>(warp_w_scales + sfa_row * 164 + k64 * 4);
-                    const uint32_t sfb = *reinterpret_cast<const uint32_t*>(warp_a_scales + sfb_row * 164 + k64 * 4);
+                    const uint32_t sfa = *reinterpret_cast<const uint32_t*>(warp_w_scales + sfa_row * kHiScalePad + k64 * 4);
+                    const uint32_t sfb = *reinterpret_cast<const uint32_t*>(warp_a_scales + sfb_row * kHiScalePad + k64 * 4);
 
                     ops::mma_nvfp4_e4m3(accumulators[0], accumulators[1], accumulators[2], accumulators[3],
                                        a[0], a[1], a[2], a[3], b[0], b[1], sfa, sfb);
@@ -1171,9 +1217,9 @@ __global__ __launch_bounds__(256, 1) void flash_next_moe_prefill_gate_up_mma_v2_
     // not apply to any entity"); __align__ is the same alignment spelled with the CUDA keyword.
     extern __shared__ __align__(16) std::uint8_t s_dyn_mem[];
     auto* s_w_codes  = s_dyn_mem;                                           // 32 * 1280 = 40960 bytes
-    auto* s_w_scales = s_dyn_mem + 40960;                                   // 32 * 164  =  5248 bytes
-    auto* s_a_codes  = s_dyn_mem + 40960 + 5248;                           // 32 * 1280 = 40960 bytes
-    auto* s_a_scales = s_dyn_mem + 40960 + 5248 + 40960;                   // 32 * 164  =  5248 bytes
+    auto* s_w_scales = s_dyn_mem + (32 * kHiCodes);                                   // 32 * 164  =  5248 bytes
+    auto* s_a_codes  = s_dyn_mem + (32 * kHiCodes) + (32 * kHiScalePad);                           // 32 * 1280 = 40960 bytes
+    auto* s_a_scales = s_dyn_mem + (32 * kHiCodes) + (32 * kHiScalePad) + 40960;                   // 32 * 164  =  5248 bytes
 
     const auto* exp_codes  = expert_codes + static_cast<std::uint64_t>(expert) * code_stride;
     const auto* exp_scales = expert_scales + static_cast<std::uint64_t>(expert) * scale_stride;
@@ -1190,22 +1236,22 @@ __global__ __launch_bounds__(256, 1) void flash_next_moe_prefill_gate_up_mma_v2_
 
     // 1. Cooperative load 32 rows of weights (40,960 bytes) across 256 threads (10 steps)
     #pragma unroll
-    for (int i = tid * 16; i < 32 * 1280; i += 256 * 16) {
-        const int row = i / 1280;
-        const int col = i - row * 1280;
+    for (int i = tid * 16; i < 32 * kHiCodes; i += 256 * 16) {
+        const int row = i / kHiCodes;
+        const int col = i - row * kHiCodes;
         const int m_grp = row >> 4;   // 0 or 1
         const int r_in  = row & 15;   // 0..15
         const int p_off = m_grp * 8 + (r_in & 7);
         const int global_row = (r_in < 8) ? (pair_base + p_off) : (pair_base + p_off + kIntermediate);
         ops::cp_async<16, ops::Cache::cg>(s_w_codes + i,
-                                          exp_codes + static_cast<std::int64_t>(global_row) * 1280 + col);
+                                          exp_codes + static_cast<std::int64_t>(global_row) * kHiCodes + col);
     }
 
     // 2. Cooperative load 32 rows of weight scales (1,280 words) across 256 threads (5 steps)
     #pragma unroll
-    for (int i = tid; i < 32 * 40; i += 256) {
-        const int row  = i / 40;
-        const int tile = i - row * 40;
+    for (int i = tid; i < 32 * kHiTiles; i += 256) {
+        const int row  = i / kHiTiles;
+        const int tile = i - row * kHiTiles;
         const int m_grp = row >> 4;
         const int r_in  = row & 15;
         const int p_off = m_grp * 8 + (r_in & 7);
@@ -1214,38 +1260,38 @@ __global__ __launch_bounds__(256, 1) void flash_next_moe_prefill_gate_up_mma_v2_
         const int row_inner  = global_row & 127;  // global_row % 128
         const int row_mod32  = row_inner & 31;
         const int row_quart  = row_inner >> 5;
-        const std::int64_t off = (static_cast<std::int64_t>(m_tile * 40 + tile) << 9) |
+        const std::int64_t off = (static_cast<std::int64_t>(m_tile * kHiTiles + tile) << 9) |
                                  (row_mod32 << 4) | (row_quart << 2);
-        ops::cp_async<4, ops::Cache::ca>(s_w_scales + row * 164 + tile * 4,
+        ops::cp_async<4, ops::Cache::ca>(s_w_scales + row * kHiScalePad + tile * 4,
                                          exp_scales + off);
     }
 
     // 3. Co-issue chunk-0 activations (32 tokens) concurrently with weights
     #pragma unroll
-    for (int i = tid * 16; i < 32 * 1280; i += 256 * 16) {
-        const int tok_idx = i / 1280;
-        const int col     = i - tok_idx * 1280;
+    for (int i = tid * 16; i < 32 * kHiCodes; i += 256 * 16) {
+        const int tok_idx = i / kHiCodes;
+        const int col     = i - tok_idx * kHiCodes;
         if (tok_idx < count) {
             const int pos = offset + tok_idx;
             const int tok = grouped_tokens[pos];
             ops::cp_async<16, ops::Cache::ca>(s_a_codes + i,
-                                              act_codes + static_cast<std::int64_t>(tok) * 1280 + col);
+                                              act_codes + static_cast<std::int64_t>(tok) * kHiCodes + col);
         } else {
             *reinterpret_cast<uint4*>(s_a_codes + i) = make_uint4(0, 0, 0, 0);
         }
     }
 
     #pragma unroll
-    for (int i = tid; i < 32 * 40; i += 256) {
-        const int tok_idx = i / 40;
-        const int tile    = i - tok_idx * 40;
+    for (int i = tid; i < 32 * kHiTiles; i += 256) {
+        const int tok_idx = i / kHiTiles;
+        const int tile    = i - tok_idx * kHiTiles;
         if (tok_idx < count) {
             const int pos = offset + tok_idx;
             const int tok = grouped_tokens[pos];
-            ops::cp_async<4, ops::Cache::ca>(s_a_scales + tok_idx * 164 + tile * 4,
-                                             act_scales + static_cast<std::int64_t>(tok) * 160 + tile * 4);
+            ops::cp_async<4, ops::Cache::ca>(s_a_scales + tok_idx * kHiScalePad + tile * 4,
+                                             act_scales + static_cast<std::int64_t>(tok) * kHiScale + tile * 4);
         } else {
-            *reinterpret_cast<std::uint32_t*>(s_a_scales + tok_idx * 164 + tile * 4) = 0;
+            *reinterpret_cast<std::uint32_t*>(s_a_scales + tok_idx * kHiScalePad + tile * 4) = 0;
         }
     }
 
@@ -1257,30 +1303,30 @@ __global__ __launch_bounds__(256, 1) void flash_next_moe_prefill_gate_up_mma_v2_
     for (int t_chunk = 0; t_chunk < count; t_chunk += 32) {
         if (t_chunk > 0) {
             #pragma unroll
-            for (int i = tid * 16; i < 32 * 1280; i += 256 * 16) {
-                const int tok_idx = i / 1280;
-                const int col     = i - tok_idx * 1280;
+            for (int i = tid * 16; i < 32 * kHiCodes; i += 256 * 16) {
+                const int tok_idx = i / kHiCodes;
+                const int col     = i - tok_idx * kHiCodes;
                 if (t_chunk + tok_idx < count) {
                     const int pos = offset + t_chunk + tok_idx;
                     const int tok = grouped_tokens[pos];
                     ops::cp_async<16, ops::Cache::ca>(s_a_codes + i,
-                                                      act_codes + static_cast<std::int64_t>(tok) * 1280 + col);
+                                                      act_codes + static_cast<std::int64_t>(tok) * kHiCodes + col);
                 } else {
                     *reinterpret_cast<uint4*>(s_a_codes + i) = make_uint4(0, 0, 0, 0);
                 }
             }
 
             #pragma unroll
-            for (int i = tid; i < 32 * 40; i += 256) {
-                const int tok_idx = i / 40;
-                const int tile    = i - tok_idx * 40;
+            for (int i = tid; i < 32 * kHiTiles; i += 256) {
+                const int tok_idx = i / kHiTiles;
+                const int tile    = i - tok_idx * kHiTiles;
                 if (t_chunk + tok_idx < count) {
                     const int pos = offset + t_chunk + tok_idx;
                     const int tok = grouped_tokens[pos];
-                    ops::cp_async<4, ops::Cache::ca>(s_a_scales + tok_idx * 164 + tile * 4,
-                                                     act_scales + static_cast<std::int64_t>(tok) * 160 + tile * 4);
+                    ops::cp_async<4, ops::Cache::ca>(s_a_scales + tok_idx * kHiScalePad + tile * 4,
+                                                     act_scales + static_cast<std::int64_t>(tok) * kHiScale + tile * 4);
                 } else {
-                    *reinterpret_cast<std::uint32_t*>(s_a_scales + tok_idx * 164 + tile * 4) = 0;
+                    *reinterpret_cast<std::uint32_t*>(s_a_scales + tok_idx * kHiScalePad + tile * 4) = 0;
                 }
             }
 
@@ -1294,26 +1340,26 @@ __global__ __launch_bounds__(256, 1) void flash_next_moe_prefill_gate_up_mma_v2_
 
         if (cur_batch > 0) {
             float accumulators[4] = {0.0f, 0.0f, 0.0f, 0.0f};
-            const auto* warp_w_codes  = s_w_codes + warp_m * (16 * 1280);
-            const auto* warp_w_scales = s_w_scales + warp_m * (16 * 164);
-            const auto* warp_a_codes  = s_a_codes + warp_n * (8 * 1280);
-            const auto* warp_a_scales = s_a_scales + warp_n * (8 * 164);
+            const auto* warp_w_codes  = s_w_codes + warp_m * (16 * kHiCodes);
+            const auto* warp_w_scales = s_w_scales + warp_m * (16 * kHiScalePad);
+            const auto* warp_a_codes  = s_a_codes + warp_n * (8 * kHiCodes);
+            const auto* warp_a_scales = s_a_scales + warp_n * (8 * kHiScalePad);
 
             #pragma unroll 4
-            for (int k64 = 0; k64 < 40; ++k64) {
+            for (int k64 = 0; k64 < kHiTiles; ++k64) {
                 unsigned a[4];
                 unsigned b[2];
 
                 const int a_row = a_row_offset;
-                const auto* a_addr = warp_w_codes + a_row * 1280 + k64 * 32 + a_column_byte;
+                const auto* a_addr = warp_w_codes + a_row * kHiCodes + k64 * 32 + a_column_byte;
                 ops::ldmatrix_x4(a[0], a[1], a[2], a[3], ops::smem_addr(a_addr));
 
                 const int b_row = b_row_offset;
-                const auto* b_addr = warp_a_codes + b_row * 1280 + k64 * 32 + b_column_byte;
+                const auto* b_addr = warp_a_codes + b_row * kHiCodes + k64 * 32 + b_column_byte;
                 ops::ldmatrix_x2(b[0], b[1], ops::smem_addr(b_addr));
 
-                const uint32_t sfa = *reinterpret_cast<const uint32_t*>(warp_w_scales + sfa_row * 164 + k64 * 4);
-                const uint32_t sfb = *reinterpret_cast<const uint32_t*>(warp_a_scales + sfb_row * 164 + k64 * 4);
+                const uint32_t sfa = *reinterpret_cast<const uint32_t*>(warp_w_scales + sfa_row * kHiScalePad + k64 * 4);
+                const uint32_t sfb = *reinterpret_cast<const uint32_t*>(warp_a_scales + sfb_row * kHiScalePad + k64 * 4);
 
                 ops::mma_nvfp4_e4m3(accumulators[0], accumulators[1], accumulators[2], accumulators[3],
                                    a[0], a[1], a[2], a[3], b[0], b[1], sfa, sfb);
@@ -1461,7 +1507,7 @@ __global__ __launch_bounds__(256, 4) void flash_next_moe_prefill_down_kernel(
         const float inv_divisor = 1.0F / expert_divisors[expert];
 
         // 1. Cooperative coalesced scale staging for 16 rows x 10 tiles = 160 tasks
-        for (int task = tid; task < 160; task += 256) {
+        for (int task = tid; task < kDnScaleTasks; task += 256) {
             const int tile = task >> 4;
             const int r    = task & 15;
             const int row  = static_cast<int>(blockIdx.x) * 16 + r;
@@ -1470,7 +1516,7 @@ __global__ __launch_bounds__(256, 4) void flash_next_moe_prefill_down_kernel(
             const int row_inner    = row % 128;
             const int row_mod32    = row_inner & 31;
             const int row_quartile = row_inner >> 5;
-            const std::int64_t off = static_cast<std::int64_t>(m_tile * 10 + tile) * 512 +
+            const std::int64_t off = static_cast<std::int64_t>(m_tile * kDnKTiles + tile) * 512 +
                                      row_mod32 * 16 + row_quartile * 4;
 
             const std::uint32_t word = *reinterpret_cast<const std::uint32_t*>(scales_base + off);
@@ -1494,7 +1540,7 @@ __global__ __launch_bounds__(256, 4) void flash_next_moe_prefill_down_kernel(
 
             float down_acc[kBatch][2] = {};
 
-            for (int group = lane; group < 40; group += 32) {
+            for (int group = lane; group < kDnScale; group += 32) {
                 float2 dw[2][8];
                 #pragma unroll
                 for (int r = 0; r < 2; ++r) {
@@ -1605,10 +1651,10 @@ __global__ __launch_bounds__(128, 4) void flash_next_moe_prefill_down_mma_kernel
     const int warp_n = warp & 1;  // 0 or 1 (tokens 0..7 or tokens 8..15)
     const int lane   = tid & 31;
 
-    __shared__ alignas(16) std::uint8_t s_w_codes[4][16 * 320];
-    __shared__ alignas(16) std::uint8_t s_w_scales[4][16 * 40];
-    __shared__ alignas(16) std::uint8_t s_a_codes[2][8 * 320];
-    __shared__ alignas(16) std::uint8_t s_a_scales[2][8 * 40];
+    __shared__ alignas(16) std::uint8_t s_w_codes[4][16 * kDnCodes];
+    __shared__ alignas(16) std::uint8_t s_w_scales[4][16 * kDnScale];
+    __shared__ alignas(16) std::uint8_t s_a_codes[2][8 * kDnCodes];
+    __shared__ alignas(16) std::uint8_t s_a_scales[2][8 * kDnScale];
 
     const auto* exp_codes  = expert_codes + static_cast<std::uint64_t>(expert) * code_stride;
     const auto* exp_scales = expert_scales + static_cast<std::uint64_t>(expert) * scale_stride;
@@ -1617,14 +1663,14 @@ __global__ __launch_bounds__(128, 4) void flash_next_moe_prefill_down_mma_kernel
 
     // Cooperatively load 64 rows of Down weights (20480 bytes) across all 128 threads (10 iterations)
     #pragma unroll
-    for (int i = tid * 16; i < 64 * 320; i += 128 * 16) {
-        const int row = i / 320;
-        const int col = i - row * 320;
+    for (int i = tid * 16; i < 64 * kDnCodes; i += 128 * 16) {
+        const int row = i / kDnCodes;
+        const int col = i - row * kDnCodes;
         const int global_row = row_base + row;
         const int m_grp = row >> 4;
         const int r_in  = row & 15;
-        *reinterpret_cast<uint4*>(s_w_codes[m_grp] + r_in * 320 + col) =
-            *reinterpret_cast<const uint4*>(exp_codes + static_cast<std::int64_t>(global_row) * 320 + col);
+        *reinterpret_cast<uint4*>(s_w_codes[m_grp] + r_in * kDnCodes + col) =
+            *reinterpret_cast<const uint4*>(exp_codes + static_cast<std::int64_t>(global_row) * kDnCodes + col);
     }
 
     // Cooperatively unpack 640 scale words (2560 bytes) across all 128 threads (5 iterations)
@@ -1641,7 +1687,7 @@ __global__ __launch_bounds__(128, 4) void flash_next_moe_prefill_down_mma_kernel
                                  row_mod32 * 16 + row_quart * 4;
         const int m_grp = row >> 4;
         const int r_in  = row & 15;
-        *reinterpret_cast<std::uint32_t*>(s_w_scales[m_grp] + r_in * 40 + tile * 4) =
+        *reinterpret_cast<std::uint32_t*>(s_w_scales[m_grp] + r_in * kDnScale + tile * 4) =
             *reinterpret_cast<const std::uint32_t*>(exp_scales + off);
     }
     __syncthreads();
@@ -1657,34 +1703,34 @@ __global__ __launch_bounds__(128, 4) void flash_next_moe_prefill_down_mma_kernel
     for (int t_chunk = 0; t_chunk < count; t_chunk += 16) {
         // Cooperatively load 16 tokens of intermediate activations across all 128 threads
         #pragma unroll
-        for (int i = tid * 16; i < 16 * 320; i += 128 * 16) {
-            const int tok_idx = i / 320;
-            const int col     = i - tok_idx * 320;
+        for (int i = tid * 16; i < 16 * kDnCodes; i += 128 * 16) {
+            const int tok_idx = i / kDnCodes;
+            const int col     = i - tok_idx * kDnCodes;
             if (t_chunk + tok_idx < count) {
                 const int pos     = offset + t_chunk + tok_idx;
                 const int tok     = grouped_tokens[pos];
                 const int path    = grouped_paths[pos];
                 const int flat_id = tok * kPaths + path;
-                *reinterpret_cast<uint4*>(s_a_codes[tok_idx / 8] + (tok_idx % 8) * 320 + col) =
-                    *reinterpret_cast<const uint4*>(act_codes + static_cast<std::int64_t>(flat_id) * 320 + col);
+                *reinterpret_cast<uint4*>(s_a_codes[tok_idx / 8] + (tok_idx % 8) * kDnCodes + col) =
+                    *reinterpret_cast<const uint4*>(act_codes + static_cast<std::int64_t>(flat_id) * kDnCodes + col);
             } else {
-                *reinterpret_cast<uint4*>(s_a_codes[tok_idx / 8] + (tok_idx % 8) * 320 + col) = make_uint4(0, 0, 0, 0);
+                *reinterpret_cast<uint4*>(s_a_codes[tok_idx / 8] + (tok_idx % 8) * kDnCodes + col) = make_uint4(0, 0, 0, 0);
             }
         }
 
         #pragma unroll
-        for (int i = tid * 4; i < 16 * 40; i += 128 * 4) {
-            const int tok_idx = i / 40;
-            const int col     = i - tok_idx * 40;
+        for (int i = tid * 4; i < 16 * kDnScale; i += 128 * 4) {
+            const int tok_idx = i / kDnScale;
+            const int col     = i - tok_idx * kDnScale;
             if (t_chunk + tok_idx < count) {
                 const int pos     = offset + t_chunk + tok_idx;
                 const int tok     = grouped_tokens[pos];
                 const int path    = grouped_paths[pos];
                 const int flat_id = tok * kPaths + path;
-                *reinterpret_cast<std::uint32_t*>(s_a_scales[tok_idx / 8] + (tok_idx % 8) * 40 + col) =
-                    *reinterpret_cast<const std::uint32_t*>(act_scales + static_cast<std::int64_t>(flat_id) * 40 + col);
+                *reinterpret_cast<std::uint32_t*>(s_a_scales[tok_idx / 8] + (tok_idx % 8) * kDnScale + col) =
+                    *reinterpret_cast<const std::uint32_t*>(act_scales + static_cast<std::int64_t>(flat_id) * kDnScale + col);
             } else {
-                *reinterpret_cast<std::uint32_t*>(s_a_scales[tok_idx / 8] + (tok_idx % 8) * 40 + col) = 0;
+                *reinterpret_cast<std::uint32_t*>(s_a_scales[tok_idx / 8] + (tok_idx % 8) * kDnScale + col) = 0;
             }
         }
         __syncthreads();
@@ -1704,15 +1750,15 @@ __global__ __launch_bounds__(128, 4) void flash_next_moe_prefill_down_mma_kernel
                     unsigned b[2];
 
                     const int a_row = a_row_offset;
-                    const auto* a_addr = s_w_codes[grp_idx] + a_row * 320 + k64 * 32 + a_column_byte;
+                    const auto* a_addr = s_w_codes[grp_idx] + a_row * kDnCodes + k64 * 32 + a_column_byte;
                     ops::ldmatrix_x4(a[0], a[1], a[2], a[3], ops::smem_addr(a_addr));
 
                     const int b_row = b_row_offset;
-                    const auto* b_addr = s_a_codes[warp_n] + b_row * 320 + k64 * 32 + b_column_byte;
+                    const auto* b_addr = s_a_codes[warp_n] + b_row * kDnCodes + k64 * 32 + b_column_byte;
                     ops::ldmatrix_x2(b[0], b[1], ops::smem_addr(b_addr));
 
-                    const uint32_t sfa = *reinterpret_cast<const uint32_t*>(s_w_scales[grp_idx] + sfa_row * 40 + k64 * 4);
-                    const uint32_t sfb = *reinterpret_cast<const uint32_t*>(s_a_scales[warp_n] + sfb_row * 40 + k64 * 4);
+                    const uint32_t sfa = *reinterpret_cast<const uint32_t*>(s_w_scales[grp_idx] + sfa_row * kDnScale + k64 * 4);
+                    const uint32_t sfb = *reinterpret_cast<const uint32_t*>(s_a_scales[warp_n] + sfb_row * kDnScale + k64 * 4);
 
                     ops::mma_nvfp4_e4m3(accumulators[0], accumulators[1], accumulators[2], accumulators[3],
                                        a[0], a[1], a[2], a[3], b[0], b[1], sfa, sfb);
@@ -2220,7 +2266,7 @@ void flash_next_moe_kernels_launch(const Tensor& input, const MoeWeights& weight
                 workspace.grouped_paths, workspace.grouped_experts, workspace.token_to_pos,
                 workspace.task_counter, tokens, stream);
         } else {
-            flash_next_moe_prefill_build_groups_kernel<<<1, 512, 0, stream>>>(
+            flash_next_moe_prefill_build_groups_kernel<<<1, geometry::kExperts, 0, stream>>>(
                 static_cast<const std::int32_t*>(workspace.ids.data),
                 static_cast<std::int32_t*>(workspace.expert_counts.data),
                 static_cast<std::int32_t*>(workspace.expert_offsets.data),

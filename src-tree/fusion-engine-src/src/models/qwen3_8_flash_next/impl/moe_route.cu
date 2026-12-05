@@ -303,14 +303,19 @@ __device__ __forceinline__ void fused_select_token(const float* __restrict__ tok
                                                    std::int32_t* __restrict__ ids,
                                                    float* __restrict__ alpha,
                                                    float* __restrict__ shared_scale, int lane) {
-    RankedPair local[16];
+    // Candidate window per lane. This was pinned to 16 -- Flash-Next's kExperts/32 -- so on Qwen4
+    // (256 routed experts) the warp read ids 256..511 out of a 257-float score row: the tail of the
+    // row plus whatever followed it, scored as if they were experts. Those ids then selected
+    // experts that do not exist, which is why the routed half of every MoE came out at the right
+    // magnitude but uncorrelated with the model's own routing.
+    RankedPair local[kScoresPerLane];
 #pragma unroll
-    for (int item = 0; item < 16; ++item) {
+    for (int item = 0; item < kScoresPerLane; ++item) {
         const int id = lane + item * 32;
         local[item]  = {__ldcg(token_scores + id), id};
     }
 #pragma unroll
-    for (int item = 1; item < 16; ++item) {
+    for (int item = 1; item < kScoresPerLane; ++item) {
 #pragma unroll
         for (int j = item; j > 0; --j) {
             if (better(local[j], local[j - 1])) {
@@ -329,7 +334,7 @@ __device__ __forceinline__ void fused_select_token(const float* __restrict__ tok
         if (lane == rank) { my_logit = winner.value; }
         if (lane == (winner.id & 31)) {
 #pragma unroll
-            for (int item = 0; item < 15; ++item) { local[item] = local[item + 1]; }
+            for (int item = 0; item < kScoresPerLane - 1; ++item) { local[item] = local[item + 1]; }
         }
     }
     const float top_0       = __shfl_sync(kFullMask, my_logit, 0);

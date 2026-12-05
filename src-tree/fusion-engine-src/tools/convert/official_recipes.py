@@ -162,6 +162,15 @@ def qwen4_35b_a3b(model, recipe, sources):
     # artifact's declared format matches what the target asks for.
     _assign(recipe, "text/token_embedding", "bf16", method=cast_direct)
     _assign(recipe, "text/output_head", "bf16", method=cast_direct)
+    # a_log / dt_bias carry no projection inputs, so the loop below skips them and they would keep
+    # the checkpoint's fp32 dtype -- while `bind_gdn` looks their declared format up through
+    # `binder.find()`, and a null result falls back to BF16. The loader copies raw bytes without a
+    # dtype conversion, so an fp32 object bound as BF16 is read as interleaved halves of its own
+    # floats: dt_bias/A_log become garbage and GDN's decay gate `g` is wrong in every layer.
+    # `_dense_groupwise` already forces this; the Qwen4 recipe was missing it.
+    for name in model.parameters:
+        if name.endswith(("/gdn/a_log", "/gdn/dt_bias")):
+            _assign(recipe, name, "bf16", method=cast_direct)
     for name in model.parameters:
         if "hyper_connection/" in name:
             # The engine binds the hyper-connection norm/mixers in BF16.

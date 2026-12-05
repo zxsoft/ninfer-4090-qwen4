@@ -84,11 +84,27 @@ __device__ __forceinline__ void stage_kv_vector(
 }
 
 constexpr int kHeadDim         = 256;
-constexpr int kQueryHeads      = 24;
-constexpr int kKvHeads         = 2;
-constexpr int kProjectedRows   = 13'312;
-constexpr int kMainKeyOffset   = 12'288;
-constexpr int kMainValueOffset = 12'800;
+// QSA geometry. These were pinned to Flash-Next (24 query heads, 13'312 fused rows) and left as
+// literals, so on Qwen4 (16 heads, 9'216 fused rows) the kernels indexed key/value 4'096 rows past
+// where they live -- i.e. read the fused projection's tail as K and ran attention over noise for
+// ten of the forty layers.
+// The fused layout is per-head paired (query_h, gate_h, ...) followed by the KV heads:
+//   rows [0, 2*kQsaQkv)                    query and its gate, paired per head
+//   rows [2*kQsaQkv, +kQsaKvWidth)         key
+//   rows [2*kQsaQkv + kQsaKvWidth, ...)    value
+constexpr int kQueryHeads      = geometry::kQsaHeads;
+constexpr int kKvHeads         = geometry::kQsaKvHeads;
+constexpr int kHeadsPerKv      = kQueryHeads / kKvHeads;
+constexpr int kProjectedRows   = geometry::kQsaQkvFused;
+constexpr int kMainKeyOffset   = 2 * geometry::kQsaQkv;
+constexpr int kMainValueOffset = kMainKeyOffset + geometry::kQsaKvWidth;
+#ifndef NINFER_QWEN4_GEOMETRY
+static_assert(kQueryHeads == 24 && kProjectedRows == 13'312 && kMainKeyOffset == 12'288 &&
+              kMainValueOffset == 12'800 && kHeadsPerKv == 12);
+#else
+static_assert(kQueryHeads == 16 && kProjectedRows == 9'216 && kMainKeyOffset == 8'192 &&
+              kMainValueOffset == 8'704 && kHeadsPerKv == 8);
+#endif
 constexpr int kPageTokens      = 64;
 constexpr int kSelectedBlocks  = 512;
 constexpr float kRopeTheta     = 1.0e7F;
@@ -381,7 +397,7 @@ __global__ void qsa_prefill_sparse_attention_kernel(
     const int lane_id  = tid & 31;
     const int head     = static_cast<int>(blockIdx.x);
     const int token    = static_cast<int>(blockIdx.y);
-    const int kv_head  = head / 12;
+    const int kv_head  = head / kHeadsPerKv;
 
     const auto* q_ptr =
         query + static_cast<std::int64_t>(token) * kQueryHeads * kHeadDim + head * kHeadDim;
@@ -624,7 +640,6 @@ constexpr int kMmaBN        = 64;
 constexpr int kMmaWarps     = 4;
 constexpr int kMmaThreads   = 32 * kMmaWarps;
 constexpr int kMmaNTiles    = kMmaBN / 8;
-constexpr int kHeadsPerKv   = 12;
 
 // G24: QK on all 4 warps (split 64-key N-tiles), PV as m16n8k16 over staged V.
 // BN stays 64 so the online-softmax tile and FP32 order match the G17 kernel.
