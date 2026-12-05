@@ -24,11 +24,11 @@ llama.cpp**, and this page says so plainly, with the reason and the numbers
 |---|---|
 | Correct generation | ✅ e.g. *"What is the capital of France?"* → `Paris`; *"2+2?"* → `4`; Romeo & Juliet → `Shakespeare`; coherent Chinese and English long-form |
 | Bit-wise determinism | ✅ same greedy prompt, three runs, identical output hash |
-| Decode throughput (CLI, tuned) | **51.6 tok/s** (37.2 tok/s untuned) |
-| Decode throughput (HTTP service, self-reported) | **42–44.5 tok/s** |
+| Decode throughput, best (FP8 container, all experts resident) | **104.7 tok/s** (400-token slope; gate-verified) |
+| Decode throughput, host-tiered experts | 75 tok/s (FP8 container) / 51.6 tok/s (bf16 container) |
 | Prefill throughput | **172 tok/s**; TTFT ≈ 200–360 ms |
-| llama.cpp + UD-IQ4_XS, same prompt & length | **147.6 tok/s** → we are **~3× slower** |
-| Checkpoint | 34.08 GiB, mixed precision, **5.27 bits/parameter** effective |
+| llama.cpp + UD-IQ4_XS, same prompt & length | **147.6 tok/s** → we are **1.4× slower** (was 2.9×) |
+| Checkpoint | 29.80 GiB (FP8) / 34.08 GiB (bf16), **4.61–5.27 bits/parameter** effective |
 | Fixes landed in this port | **20+** (all "Flash-Next literal left behind" class) |
 
 Sample outputs (verbatim, `--greedy --no-thinking`):
@@ -128,30 +128,38 @@ Measured on the same prompt and the same 72-token generation:
 | **+ both (best)** | **51.6** |
 | llama.cpp IQ4_XS | **147.6** |
 
-The gap is structural, not a tuning miss:
+**That 2.9× became 1.4× by removing the host round-trips, not by enabling CUDA Graph.** The
+measurements that changed our mind:
 
-1. **One host round-trip per MoE layer per token.** The stage profile prints
-   `syncs=48 sync_host_ms≈19.3 host_decision_ms≈8.7` → ~28 ms/token of host time. This is the
-   price of host-tiered expert staging: one `cudaStreamSynchronize` per layer.
-2. **It also forbids CUDA Graph** (the engine refuses loudly), so decode also pays per-kernel
-   launch overhead instead of one graph replay.
-3. **All-resident is 22.14 GiB against ~21.6 GiB usable** — it does not fit, so the staging
-   cannot simply be removed. This is exactly what the FP8 work targets.
-4. **Ada (sm_89) has no FP4 tensor cores.** 4-bit experts save bandwidth, not FLOPs, and every
-   expert has to be dequantised.
+| Configuration | tok/s |
+|---|---:|
+| bf16 container, host-tiered experts (what shipped first) | 51.6 |
+| FP8 container, host-tiered (weights half the bytes) | 75 |
+| FP8 container, **all 16.9 GiB of experts resident** | **103–110** |
+| … the same, with CUDA Graph enabled | 102–103 (no gain) |
+| llama.cpp IQ4_XS | 147.6 |
 
-Reference point from the same machine: a dense 27B at 16.96 GiB fully resident **with** CUDA
-Graph reaches 47.8 tok/s at ~86% of HBM peak — i.e. CUDA Graph is worth "a different world", as
-the issue title says. For this MoE the theoretical ceiling is far higher (only ~1.7 GB of
-weights activate per token), so **removing the host round-trips is the only real speed lever**.
+Why each step did or did not help:
+
+1. **Host round-trips were the real cost**: the stage profile showed
+   `syncs=48 sync_host_ms≈19.3 host_decision_ms≈8.7` → ~28 ms/token. Removing them (all-resident)
+   is what produced the jump; the FP8 conversion is what made all-resident *fit*.
+2. **CUDA Graph is roughly neutral here, and can be worse.** Measured medians at `ctx=2048`:
+   103.3 (graph on) vs 101.7 (graph off); at `ctx=4096`, 81.5 vs 121.8. The graph is captured per
+   *bucket* (e.g. 512 blocks) and replay always executes the whole bucket, while eager execution
+   follows the real `active_blocks`. So on this engine "graph on" is not "a different world" —
+   removing host synchronisation is.
+3. **Ada (sm_89) has no FP4 tensor cores**: 4-bit experts save bandwidth, not FLOPs, and every
+   expert must be dequantised. The remaining 1.4× is kernel efficiency plus the ~2.8 GiB of
+   weights that still have to be BF16 (embedding, head, hyper mixers, shared expert).
 
 ### 6. Known issues
 
 | # | Issue | Impact | Status |
 |---|---|---|---|
-| 1 | Prefix reuse unusable: 2nd+ request → `HTTP 429 context cache exhausted: an idle Engine found no placement` (`plan-null … note=planner`) | no cross-request KV reuse, so repeated prefixes pay full prefill | open, highest priority |
-| 2 | CUDA Graph disabled (needs all-resident experts) | ~3× slower than llama.cpp | in progress via FP8 |
-| 3 | FP8 conversion of the non-expert tensors (5.26 GiB → ~2.6 GiB) | would bring weights to ~19.6 GiB and make all-resident + graph possible | in progress |
+| 1 | Prefix reuse works, but **each request holds 2 continuation slots that are never reclaimed** (`endpoint` + turn-closure `rewrite`), so 6 slots serve 3 requests and the 4th gets 429 | bounded sequential serving; needs `--max-private-continuations ≈ 2 × conversations` | fixed the planner, ladder still open |
+| 2 | CUDA Graph is **neutral or worse** here (103.3 vs 101.7 tok/s at ctx 2048; 81.5 vs 121.8 at ctx 4096) | no speed lever; the bucket replay always runs the whole bucket | measured, documented |
+| 3 | FP8 of the non-expert tensors | ✅ done: 22.14 → 20.95 GiB, all-resident now fits | done (embedding/head/hyper must stay BF16) |
 | 4 | `NINFER_FLASH_NEXT_MOE_WIDE_ARM=1` yields negative token ids | the `tokens > 8` MoE branch is effectively dead; prefill always slices at 8 | open |
 | 5 | Sparse indexer path (`active_blocks > 512`) never exercised | long-context behaviour beyond the dense branch unverified | open |
 | 6 | Thinking mode needs an explicit budget | `content` empty at small `max_tokens` | documented, not a bug |
@@ -159,8 +167,8 @@ weights activate per token), so **removing the host round-trips is the only real
 ### 7. Roadmap
 
 1. ✅ Correct generation, determinism, working CLI + HTTP service.
-2. 🔄 FP8 the non-expert matrices → all-resident experts → CUDA Graph (target: > 147.6 tok/s).
-3. ⬜ Prefix-cache admission fix so `--no-prefix-reuse` is not needed.
+2. ✅ FP8 the non-expert matrices → all-resident experts (104.7 tok/s). CUDA Graph measured neutral; > 147.6 tok/s still open.
+3. 🔄 Prefix-cache admission fixed (12/12 requests); next: a recency ladder so continuations are reclaimed instead of capping the count.
 4. ⬜ Long-run soak: 24 h service with no 429/500/crash.
 5. ⬜ MTP / DFlash2 speculative decoding on top of the working geometry.
 
@@ -235,11 +243,11 @@ Per-round evidence, wrong turns included, is in [docs/NOTES-qwen4.md](docs/NOTES
 |---|---|
 | 正确生成 | ✅ 例：*"法国首都是？"* → `Paris`；*2+2* → `4`；罗密欧与朱丽叶 → `Shakespeare`；中英长文均连贯 |
 | 位级确定性 | ✅ 同一贪心 prompt 跑三次，输出哈希完全相同 |
-| 解码吞吐（CLI，调优后） | **51.6 tok/s**（未调优 37.2） |
-| 解码吞吐（HTTP 服务自报） | **42–44.5 tok/s** |
+| 解码吞吐（最好：FP8 容器 + 专家全驻） | **104.7 tok/s**（400 token 斜率，门禁认证） |
+| 专家分层时的解码 | FP8 容器 75 / bf16 容器 51.6 tok/s |
 | prefill 吞吐 | **172 tok/s**；TTFT ≈ 200–360 ms |
-| 同机 llama.cpp + UD-IQ4_XS（同 prompt 同长度） | **147.6 tok/s** → 我们**慢约 3 倍** |
-| 容器 | 34.08 GiB，混合精度，等效 **5.27 bit/参数** |
+| 同机 llama.cpp + UD-IQ4_XS（同 prompt 同长度） | **147.6 tok/s** → 我们**慢 1.4 倍**（原来 2.9 倍） |
+| 容器 | 29.80 GiB（FP8）/ 34.08 GiB（bf16），等效 **4.61–5.27 bit/参数** |
 | 本次移植修掉的缺陷 | **20+ 处**（全部是"Flash-Next 字面量残留"这一类） |
 
 ### 2. 量化构成（混合精度，不是"一个 4bit 版本"）
@@ -266,25 +274,33 @@ Per-round evidence, wrong turns included, is in [docs/NOTES-qwen4.md](docs/NOTES
 | **两者都开（最好）** | **51.6** |
 | llama.cpp IQ4_XS | **147.6** |
 
-差距是结构性的，不是调参没调够：
+**2.9 倍变 1.4 倍，靠的是去掉 host 往返，不是开 CUDA Graph**。改变我们判断的实测：
 
-1. **每 token、每个 MoE 层一次 host 往返**（profile：`syncs=48 sync_host_ms≈19.3
-   host_decision_ms≈8.7` ≈ 28 ms/token），这是 host 分层专家暂存的设计成本；
-2. 因此**CUDA Graph 被引擎明确禁用**，解码还要为每次 kernel launch 付开销；
-3. **全驻留需 22.14 GiB，卡上可用约 21.6 GiB**，装不下，所以不能简单去掉暂存——这正是
-   FP8 要做的事；
-4. 4090（sm_89）没有 FP4 张量核心，4-bit 只省带宽不省算力，专家还要反量化。
+| 配置 | tok/s |
+|---|---:|
+| bf16 容器 + 专家分层（最早能用的形态） | 51.6 |
+| FP8 容器 + 专家分层（权重字节减半） | 75 |
+| FP8 容器 + **16.9 GiB 专家全驻** | **103–110** |
+| 同上但开 CUDA Graph | 102–103（没有收益） |
+| llama.cpp IQ4_XS | 147.6 |
 
-同机参照：dense 27B 16.96 GiB 全驻留**且开 graph** 是 47.8 tok/s（约 HBM 峰值 86%）。MoE
-每 token 只激活约 1.7 GB 权重，理论上界远高，所以**去掉 host 往返是唯一真正的提速方向**。
+逐条为什么有用/没用：
+
+1. **host 往返才是真成本**（`syncs=48 sync_host_ms≈19.3 host_decision_ms≈8.7` ≈ 28 ms/token）；
+   去掉它（全驻）才是那个跳变，FP8 只是让全驻**装得下**；
+2. **CUDA Graph 在这台引擎上基本中性、甚至更差**：`ctx=2048` 中位数 103.3（开）vs 101.7（关）；
+   `ctx=4096` 是 81.5 vs 121.8。图按 bucket（如 512 blocks）捕获，重放时跑满整个 bucket，
+   而 eager 按真实 `active_blocks` 走；
+3. 4090（sm_89）没有 FP4 张量核心，4-bit 只省带宽不省算力，专家还要反量化；剩余的 1.4 倍差
+   来自内核效率 + 仍需 BF16 的约 2.8 GiB（词嵌入、输出头、hyper 混合器、共享专家）。
 
 ### 4. 已知问题
 
 | # | 问题 | 影响 | 状态 |
 |---|---|---|---|
-| 1 | 前缀复用不可用：第 2 个请求起 `HTTP 429 context cache exhausted`（`plan-null … note=planner`） | 跨请求无 KV 复用，重复前缀仍要全量 prefill | 待修，最高优先 |
-| 2 | CUDA Graph 用不了（需专家全驻留） | 慢约 3 倍 | FP8 完成后即可验证 |
-| 3 | 非专家 bf16（5.26 GiB）转 FP8 | 权重降到约 19.6 GiB → 全驻留 + graph | 进行中 |
+| 1 | 前缀复用**能用**，但**每条请求占 2 个 continuation 槽**（endpoint + turn-closure rewrite）且槽位不回收：6 槽只能服务 3 条 | 顺序服务有上限，需 `--max-private-continuations ≈ 2×会话数` | 规划器已修，驱逐阶梯待做 |
+| 2 | CUDA Graph 在这里**中性甚至更差**（ctx 2048：103.3 vs 101.7；ctx 4096：81.5 vs 121.8） | 不是提速手段；bucket 重放会跑满整个 bucket | 已实测记录 |
+| 3 | 非专家张量转 FP8 | ✅ 完成：22.14 → 20.95 GiB，专家全驻装得下 | 完成（词嵌入/输出头/hyper 必须留 bf16） |
 | 4 | `NINFER_FLASH_NEXT_MOE_WIDE_ARM=1` 产出负 token id | `tokens > 8` 的 MoE 分支实际是死代码 | 待修 |
 | 5 | 稀疏索引器分支（`active_blocks > 512`）从未跑过 | 超长上下文的稀疏行为未验证 | 待验 |
 | 6 | 思考模式需显式预算 | 小 `max_tokens` 时 `content` 为空 | 已记录，非缺陷 |
@@ -292,8 +308,8 @@ Per-round evidence, wrong turns included, is in [docs/NOTES-qwen4.md](docs/NOTES
 ### 5. 路线图
 
 1. ✅ 正确生成、位级确定、CLI 与 HTTP 服务可用；
-2. 🔄 非专家矩阵转 FP8 → 专家全驻留 → CUDA Graph（目标 > 147.6 tok/s）；
-3. ⬜ 修前缀缓存准入，免去 `--no-prefix-reuse`；
+2. ✅ 非专家矩阵转 FP8 → 专家全驻留（104.7 tok/s）；CUDA Graph 实测中性；> 147.6 tok/s 仍待攻；
+3. 🔄 前缀缓存准入已修（12/12 请求通过）；下一步做驱逐阶梯，让 continuation 可回收而不是靠堆槽位；
 4. ⬜ 24 小时长跑，无 429/500/崩溃；
 5. ⬜ 在通了的几何上再上 MTP / DFlash2 投机。
 
