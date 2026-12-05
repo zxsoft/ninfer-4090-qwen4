@@ -9,6 +9,9 @@
 top-8, gated-delta-net *and* indexed-sparse attention, hyper-connections, per-layer-embedding
 tables) — running on **one consumer 24 GB card** with a 36 GB checkpoint.
 
+> **New here? [QUICKSTART.md](QUICKSTART.md)** takes you from zero to a running
+> service in ~20 minutes, with the commands and the numbers to check it.
+
 ## Two engines, and the measurements that decided between them
 
 This repository carries **two independent ways to run Qwen4-35B-A3B on one 24 GB card**, and the
