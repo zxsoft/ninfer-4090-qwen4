@@ -1,4 +1,4 @@
-﻿#include "models/qwen3_8_flash_next/impl/hyper_connection_kernels.h"
+#include "models/qwen3_8_flash_next/impl/hyper_connection_kernels.h"
 
 #include "core/device.h"
 #include <cstdio>
@@ -26,6 +26,18 @@ constexpr int kStreams     = 4;
 constexpr int kConcat      = kHidden * kStreams; // 10,240
 constexpr int kLowRank     = geometry::kHcLowRank;
 constexpr int kNormThreads = 256;
+
+// Group-norm sweeps one stream with 64 threads per stream and 8 bf16 per thread-step, so a
+// step covers 512 columns. Both loops in group_norm_prefill_kernel were pinned to 5 steps,
+// i.e. Flash-Next's 2,560-wide stream: on Qwen4 (kHidden = 2,048) every launch summed 2,560
+// values but divided by 2,048, and -- worse -- read and wrote 512 columns past each stream,
+// which walks into the next token's row and, for the last token, past the buffer entirely.
+// That stray read of uninitialised memory is what made prefill logits differ between two
+// runs of the same greedy prompt.
+constexpr int kNormStepWidth = 64 * 8;
+constexpr int kNormSteps     = kHidden / kNormStepWidth;
+static_assert(kHidden % kNormStepWidth == 0,
+              "group-norm prefill sweeps one stream in whole 64x8 thread-steps");
 
 // The fused decode kernel recomputes the group-norm statistics with the legacy norm
 // kernel's thread->chunk mapping, so its block geometry is pinned to the norm kernel's.
@@ -458,7 +470,7 @@ group_norm_prefill_kernel(
 
     float sum_sq = 0.0F;
     #pragma unroll
-    for (int step = 0; step < 5; ++step) {
+    for (int step = 0; step < kNormSteps; ++step) {
         const int chunk = stream_tid + step * 64;
         const auto raw_in = *reinterpret_cast<const ulonglong2*>(in_stream + chunk * 8);
         const auto* bf_in = reinterpret_cast<const __nv_bfloat16*>(&raw_in);
@@ -486,7 +498,7 @@ group_norm_prefill_kernel(
     auto* out_stream        = normalized + static_cast<std::int64_t>(token) * kConcat + stream_offset;
 
     #pragma unroll
-    for (int step = 0; step < 5; ++step) {
+    for (int step = 0; step < kNormSteps; ++step) {
         const int chunk     = stream_tid + step * 64;
         const int col_base  = chunk * 8;
         const auto raw_in   = *reinterpret_cast<const ulonglong2*>(in_stream + col_base);
@@ -643,14 +655,18 @@ up_reduction_vectorized_kernel(
 }
 
 // Down & Up MMA Geometries and Schedules
-// Prefill down-projection is N=320 x T. A 32x32 tile yields only 40 CTAs at T=128 on 188 SMs.
-// Split-K=4 keeps that tile and launches 160 CTAs. Decode T<=8 stays on the fused path.
-using DownGeom    = ops::detail::Bf16GemvGeometry<320, 10240>;
+// Prefill down-projection is N=kHcLowRank x T, up-projection is kConcat x T. Both were written
+// against Flash-Next's (320, 10'240): on Qwen4 they are (256, 8'192), so the GEMM read 64 weight
+// rows and 2'048 K columns that do not exist and wrote 320 low-rank rows into a 256-row buffer --
+// the prepare's output was computed from whatever followed the weight in the arena.
+// A 32x32 tile yields few CTAs at T=128 on 188 SMs; Split-K=4 multiplies them.
+// Decode T<=8 stays on the fused path.
+using DownGeom    = ops::detail::Bf16GemvGeometry<kLowRank, kConcat>;
 using DownSched   = ops::detail::Bf16MmaSchedule<32, 32, 256, 16, 16, 2, 2, ops::Cache::cg, ops::Cache::cg,
                                                  ops::detail::Bf16MmaFragmentPipeline::PingPong,
                                                  ops::detail::Bf16MmaRaster::TokenFast>;
 
-using UpGeom      = ops::detail::Bf16GemvGeometry<10240, 320>;
+using UpGeom      = ops::detail::Bf16GemvGeometry<kConcat, kLowRank>;
 using UpSched     = ops::detail::Bf16MmaSchedule<64, 64, 64, 32, 32, 2, 2, ops::Cache::cg, ops::Cache::cg,
                                                  ops::detail::Bf16MmaFragmentPipeline::PingPong,
                                                  ops::detail::Bf16MmaRaster::TokenFast>;
@@ -659,7 +675,7 @@ template <bool FullTokens>
 void launch_down_prefill(const __nv_bfloat16* x, const __nv_bfloat16* weight, float* partials,
                          __nv_bfloat16* low_rank, int tokens, cudaStream_t stream) {
     Bf16HyperDownSplitOutput out_down{partials, tokens};
-    const int tiles_m_down = 320 / DownSched::kBlockRows;
+    const int tiles_m_down = kLowRank / DownSched::kBlockRows;
     const int tiles_n_down = (tokens + DownSched::kBlockCols - 1) / DownSched::kBlockCols;
     const int blocks_down  = tiles_m_down * tiles_n_down;
     static const cudaError_t attr_down = cudaFuncSetAttribute(
@@ -692,8 +708,8 @@ void launch_down_prefill_dispatch(const __nv_bfloat16* x, const __nv_bfloat16* w
 template <bool FullTokens>
 void launch_up_prefill(const __nv_bfloat16* low_rank, const __nv_bfloat16* weight,
                        __nv_bfloat16* up_gemm, int tokens, cudaStream_t stream) {
-    ops::detail::Bf16MmaContiguousOutput out_up{up_gemm, 10240};
-    const int tiles_m_up = 10240 / UpSched::kBlockRows;
+    ops::detail::Bf16MmaContiguousOutput out_up{up_gemm, kConcat};
+    const int tiles_m_up = kConcat / UpSched::kBlockRows;
     const int tiles_n_up = (tokens + UpSched::kBlockCols - 1) / UpSched::kBlockCols;
     const int blocks_up  = tiles_m_up * tiles_n_up;
     static const cudaError_t attr_up = cudaFuncSetAttribute(

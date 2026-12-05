@@ -87,6 +87,56 @@ bool exact_token_embedding(const Weight& weight) {
            exact_fp8_f32_weight(weight, 248'320, geometry::kHidden);
 }
 
+// One-line numeric fingerprint of a BF16 tensor (min, max, non-finite count).
+//
+// This is the project's determinism probe: two runs of the same greedy prompt must print the same
+// fingerprint for every stage, and the first stage that differs is where non-determinism enters.
+// "All values finite" is NOT a correctness signal -- finite values that differ run to run are just
+// as broken -- so every bisect in this file compares fingerprints, not finiteness.
+void debug_fingerprint(const Tensor& tensor, const char* label, std::size_t layer,
+                       cudaStream_t stream) {
+    // NINFER_DUMP_TENSORS=<dir> additionally writes the raw bf16 payload plus a one-line JSON
+    // describing the shape, so a reference implementation can be diffed element by element
+    // instead of inferred from min/max.
+    const char* dump_dir = std::getenv("NINFER_DUMP_TENSORS");
+    const bool want_dump = dump_dir != nullptr && dump_dir[0] != '\0';
+    if (std::getenv("NINFER_DEBUG_SAMPLE") == nullptr && !want_dump) { return; }
+    if (tensor.data == nullptr) { return; }
+    const std::size_t elements = static_cast<std::size_t>(tensor.ne[0]) * tensor.ne[1];
+    if (elements == 0) { return; }
+    std::vector<std::uint16_t> host(elements);
+    CUDA_CHECK(cudaMemcpyAsync(host.data(), tensor.data, elements * sizeof(std::uint16_t),
+                               cudaMemcpyDeviceToHost, stream));
+    CUDA_CHECK(cudaStreamSynchronize(stream));
+    float lo = 0.0F, hi = 0.0F;
+    std::size_t finite = 0, bad = 0;
+    for (std::size_t i = 0; i < elements; ++i) {
+        const std::uint32_t bits = static_cast<std::uint32_t>(host[i]) << 16U;
+        float value = 0.0F;
+        std::memcpy(&value, &bits, sizeof(value));
+        if (!std::isfinite(value)) { ++bad; continue; }
+        if (finite == 0) { lo = hi = value; } else { lo = std::min(lo, value); hi = std::max(hi, value); }
+        ++finite;
+    }
+    std::fprintf(stderr, "[out] %s layer=%zu lo=%.3f hi=%.3f bad=%zu\n", label, layer, lo, hi, bad);
+    if (!want_dump) { return; }
+    char stem[256];
+    std::snprintf(stem, sizeof(stem), "%s/%s_L%03zu", dump_dir, label, layer);
+    {
+        std::FILE* raw = std::fopen((std::string(stem) + ".bf16").c_str(), "wb");
+        if (raw != nullptr) {
+            std::fwrite(host.data(), sizeof(std::uint16_t), elements, raw);
+            std::fclose(raw);
+        }
+        std::FILE* meta = std::fopen((std::string(stem) + ".json").c_str(), "w");
+        if (meta != nullptr) {
+            std::fprintf(meta, "{\"label\":\"%s\",\"layer\":%zu,\"ne\":[%d,%d],\"dtype\":\"bf16\"}\n",
+                         label, layer, tensor.ne[0], tensor.ne[1]);
+            std::fclose(meta);
+        }
+    }
+}
+
 } // namespace
 
 void validate_flash_next_decode_state(const FlashNextDecodeStateView& state,
@@ -705,6 +755,7 @@ void flash_next_text_prefill_chunk(const TextModelView& model, const Tensor& emb
 
     // 1. Repeat embedding into 4 hyperconnection streams
     repeat_embedding_to_hyper_streams(embedding, round_ws.hyper_hidden, stream);
+    debug_fingerprint(round_ws.hyper_hidden, "hyper_init", 0, stream);
     if (std::getenv("NINFER_DEBUG_SAMPLE") != nullptr) {
         const auto report = [&](const char* label, const Tensor& t) {
             const std::size_t elements = static_cast<std::size_t>(t.ne[0]) * t.ne[1];
@@ -823,6 +874,7 @@ void flash_next_text_prefill_chunk(const TextModelView& model, const Tensor& emb
             rep("block_input", round_ws.block_input);
         }
         stage_ledger_record(stream, FlashNextStageId::Hyper_PrepareAttn);
+        debug_fingerprint(round_ws.block_input, "prep_attn_out", layer, stream);
         emit_state(prefix + "attn_block_input", round_ws.block_input);
 
         // Execute QSA or GDN attention
@@ -885,7 +937,9 @@ void flash_next_text_prefill_chunk(const TextModelView& model, const Tensor& emb
                                          round_ws.block_output, stream);
         }
         emit_state(prefix + "attn_block_output", round_ws.block_output);
-        if (std::getenv("NINFER_DEBUG_SAMPLE") != nullptr && layer < 5) {
+        // Every layer, not just the first five: the point of this probe is to bisect where two
+        // runs of the same greedy prompt first diverge, and a five-layer window cannot do that.
+        if (std::getenv("NINFER_DEBUG_SAMPLE") != nullptr) {
             const std::size_t n = static_cast<std::size_t>(round_ws.block_output.ne[0]) *
                                   round_ws.block_output.ne[1];
             std::vector<std::uint16_t> host(n);
@@ -918,13 +972,15 @@ void flash_next_text_prefill_chunk(const TextModelView& model, const Tensor& emb
         flash_next_hyper_prepare(round_ws.hyper_hidden, model.layers[layer].mlp_hyper,
                                  round_ws.hyper_scratch, round_ws.block_input, stream);
         stage_ledger_record(stream, FlashNextStageId::Hyper_PrepareMlp);
+        debug_fingerprint(round_ws.block_input, "prep_mlp_out", layer, stream);
         emit_state(prefix + "mlp_block_input", round_ws.block_input);
 
         // MoE
+        debug_fingerprint(round_ws.block_input, "moe_in", layer, stream);
         flash_next_moe(round_ws.block_input, model.layers[layer].moe, round_ws.block_output,
                        workspace, stream);
         emit_state(prefix + "mlp_block_output", round_ws.block_output);
-        if (std::getenv("NINFER_DEBUG_SAMPLE") != nullptr && layer < 5) {
+        if (std::getenv("NINFER_DEBUG_SAMPLE") != nullptr) {
             const std::size_t n = static_cast<std::size_t>(round_ws.block_output.ne[0]) *
                                   round_ws.block_output.ne[1];
             std::vector<std::uint16_t> host(n);

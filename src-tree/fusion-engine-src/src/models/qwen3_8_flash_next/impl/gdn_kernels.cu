@@ -1,4 +1,4 @@
-﻿#include "models/qwen3_8_flash_next/impl/gdn_kernels.h"
+#include "models/qwen3_8_flash_next/impl/gdn_kernels.h"
 
 #include "core/device.h"
 #include "models/qwen3_8_flash_next/impl/geometry.h"
@@ -20,6 +20,13 @@ constexpr int kValueRows = geometry::kGdnValueHeads * geometry::kGdnValueDim;  /
 // query/key/value planes it also fills.
 constexpr int kConvChannels = geometry::kConcat;
 constexpr int kProjected = geometry::kGdnQkvZ;  // Qwen4: 12'288
+// The a/b control projection is [2 * value_heads, hidden]: rows [0, value_heads) produce `a`,
+// rows [value_heads, 2 * value_heads) produce `b`.
+constexpr int kHidden = geometry::kHidden;
+constexpr int kValueHeads = geometry::kGdnValueHeads;
+constexpr int kControlsWarpsPerBlock = 8;  // 256 threads, one warp per head
+static_assert(kValueHeads % kControlsWarpsPerBlock == 0,
+              "controls kernel assigns whole warps to whole value heads");
 
 __global__ void conv_split_kernel(
     const __nv_bfloat16* __restrict__ projected, const __nv_bfloat16* __restrict__ convolution,
@@ -74,20 +81,20 @@ __global__ void controls_kernel(const __nv_bfloat16* __restrict__ input,
     const int batch = static_cast<int>(blockIdx.y);
     const int warp  = static_cast<int>(threadIdx.x) >> 5;
     const int lane  = static_cast<int>(threadIdx.x) & 31;
-    const int head  = static_cast<int>(blockIdx.x) * 8 + warp;
-    const auto* x   = input + static_cast<std::int64_t>(batch) * 2'560;
+    const int head  = static_cast<int>(blockIdx.x) * kControlsWarpsPerBlock + warp;
+    const auto* x   = input + static_cast<std::int64_t>(batch) * kHidden;
     float a         = 0.0F;
     float b         = 0.0F;
-    for (int column = lane; column < 2'560; column += 32) {
+    for (int column = lane; column < kHidden; column += 32) {
         const float v = __bfloat162float(x[column]);
-        a = fmaf(__bfloat162float(weight[static_cast<std::int64_t>(head) * 2'560 + column]), v, a);
-        b = fmaf(__bfloat162float(weight[static_cast<std::int64_t>(head + 48) * 2'560 + column]), v,
+        a = fmaf(__bfloat162float(weight[static_cast<std::int64_t>(head) * kHidden + column]), v, a);
+        b = fmaf(__bfloat162float(weight[static_cast<std::int64_t>(head + kValueHeads) * kHidden + column]), v,
                  b);
     }
     a = ops::warp_reduce_sum(a);
     b = ops::warp_reduce_sum(b);
     if (lane == 0) {
-        const std::int64_t index = static_cast<std::int64_t>(batch) * 48 + head;
+        const std::int64_t index = static_cast<std::int64_t>(batch) * kValueHeads + head;
         g[index]                 = -expf(__bfloat162float(a_log[head])) *
                    ops::softplus(a + __bfloat162float(dt_bias[head]));
         beta[index] = ops::sigmoid(b);
@@ -104,13 +111,13 @@ __global__ void output_gate_kernel(const __nv_bfloat16* __restrict__ recurrent,
     const int lane          = static_cast<int>(threadIdx.x) & 31;
     const int warp          = static_cast<int>(threadIdx.x) >> 5;
     const int dim           = warp * 32 + lane;
-    const std::int64_t base = static_cast<std::int64_t>(batch) * kValueRows + head * 128;
+    const std::int64_t base = static_cast<std::int64_t>(batch) * kValueRows + head * geometry::kGdnValueDim;
     const float x           = __bfloat162float(recurrent[base + dim]);
     float square            = ops::warp_reduce_sum(x * x);
     if (lane == 0) { squares[warp] = square; }
     __syncthreads();
     const float sum        = squares[0] + squares[1] + squares[2] + squares[3];
-    const float normalized = x * rsqrtf(sum / 128.0F + 1.0e-6F) * __bfloat162float(norm[dim]);
+    const float normalized = x * rsqrtf(sum / static_cast<float>(geometry::kGdnValueDim) + 1.0e-6F) * __bfloat162float(norm[dim]);
     gated[base + dim] =
         __float2bfloat16_rn(normalized * ops::sigmoid(__bfloat162float(z[base + dim])));
 }
@@ -141,7 +148,8 @@ void flash_next_gdn_conv_launch(const FlashNextGdnWorkspace& scratch, const Tens
 
 void flash_next_gdn_controls_launch(const Tensor& input, const GdnWeights& weights,
                                     FlashNextGdnWorkspace& scratch, cudaStream_t stream) {
-    controls_kernel<<<dim3(6, static_cast<unsigned>(input.ne[1])), 256, 0, stream>>>(
+    controls_kernel<<<dim3(kValueHeads / kControlsWarpsPerBlock, static_cast<unsigned>(input.ne[1])),
+                      256, 0, stream>>>(
         static_cast<const __nv_bfloat16*>(input.data),
         static_cast<const __nv_bfloat16*>(weights.a_b_projection.qdata),
         static_cast<const __nv_bfloat16*>(weights.a_log.data),
@@ -152,11 +160,17 @@ void flash_next_gdn_controls_launch(const Tensor& input, const GdnWeights& weigh
 
 void flash_next_gdn_output_gate_launch(const FlashNextGdnWorkspace& scratch, const Tensor& norm,
                                        cudaStream_t stream) {
-    output_gate_kernel<<<dim3(48, static_cast<unsigned>(scratch.recurrent_output.ne[1])), 128, 0,
-                         stream>>>(static_cast<const __nv_bfloat16*>(scratch.recurrent_output.data),
-                                   static_cast<const __nv_bfloat16*>(scratch.z.data),
-                                   static_cast<const __nv_bfloat16*>(norm.data),
-                                   static_cast<__nv_bfloat16*>(scratch.gated_output.data));
+    // One block per value head per token. This grid.x was pinned to Flash-Next's 48 value heads,
+    // so on Qwen4 (32) blocks 32..47 ran a second pass over the *next* token's columns: they raced
+    // the blocks that legitimately own them (write-write on heads 0..15 of every later token) and
+    // for the last token wrote 2'048 columns past `gated_output`. The race is why the same greedy
+    // prompt produced different logits on every run after this kernel was reached.
+    output_gate_kernel<<<dim3(kValueHeads, static_cast<unsigned>(scratch.recurrent_output.ne[1])),
+                         128, 0, stream>>>(
+        static_cast<const __nv_bfloat16*>(scratch.recurrent_output.data),
+        static_cast<const __nv_bfloat16*>(scratch.z.data),
+        static_cast<const __nv_bfloat16*>(norm.data),
+        static_cast<__nv_bfloat16*>(scratch.gated_output.data));
     CUDA_CHECK(cudaGetLastError());
 }
 

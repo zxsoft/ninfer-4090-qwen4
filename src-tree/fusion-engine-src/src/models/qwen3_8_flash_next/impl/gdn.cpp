@@ -282,22 +282,84 @@ void flash_next_gdn_prefill_chunk(const Tensor& input, const GdnWeights& weights
     const ops::LinearPolicy linear_policy =
         tokens >= 16 ? ops::LinearPolicy::AllowA8 : ops::LinearPolicy::A16Only;
 
+    // Stage fingerprint of the prefill chunk. Two runs of the same greedy prompt must agree on
+    // every line; the first stage that differs is where the non-determinism enters.
+    static int pf_call = 0;
+    const int this_call = ++pf_call;
+    const bool pf_debug = std::getenv("NINFER_DEBUG_GDN") != nullptr && this_call <= 2;
+    const auto pf_report = [&](const char* label, const Tensor& t) {
+        if (!pf_debug) { return; }
+        const std::size_t n = static_cast<std::size_t>(t.ne[0]) * t.ne[1];
+        std::vector<float> vals(n);
+        if (t.dtype == DType::FP32) {
+            cudaMemcpyAsync(vals.data(), t.data, n * sizeof(float), cudaMemcpyDeviceToHost, stream);
+        } else {
+            std::vector<std::uint16_t> host(n);
+            cudaMemcpyAsync(host.data(), t.data, n * sizeof(std::uint16_t), cudaMemcpyDeviceToHost,
+                            stream);
+            cudaStreamSynchronize(stream);
+            for (std::size_t i = 0; i < n; ++i) {
+                const std::uint32_t bits = static_cast<std::uint32_t>(host[i]) << 16U;
+                std::memcpy(&vals[i], &bits, sizeof(float));
+            }
+        }
+        cudaStreamSynchronize(stream);
+        float lo = 0.0F, hi = 0.0F;
+        std::size_t fin = 0, bad = 0;
+        for (std::size_t i = 0; i < n; ++i) {
+            if (!std::isfinite(vals[i])) { ++bad; continue; }
+            if (fin == 0) { lo = hi = vals[i]; } else { lo = std::fminf(lo, vals[i]); hi = std::fmaxf(hi, vals[i]); }
+            ++fin;
+        }
+        std::fprintf(stderr, "[gdnpf] call=%d %s lo=%.4f hi=%.4f bad=%zu\n", this_call, label,
+                     static_cast<double>(lo), static_cast<double>(hi), bad);
+        const char* dump_dir = std::getenv("NINFER_DUMP_TENSORS");
+        if (dump_dir == nullptr || dump_dir[0] == '\0') { return; }
+        char stem[256];
+        std::snprintf(stem, sizeof(stem), "%s/gdn_%s_c%02d", dump_dir, label, this_call);
+        std::FILE* raw = std::fopen((std::string(stem) + ".f32").c_str(), "wb");
+        if (raw != nullptr) {
+            std::fwrite(vals.data(), sizeof(float), n, raw);
+            std::fclose(raw);
+        }
+        std::FILE* meta = std::fopen((std::string(stem) + ".json").c_str(), "w");
+        if (meta != nullptr) {
+            std::fprintf(meta, "{\"label\":\"%s\",\"call\":%d,\"ne\":[%d,%d],\"dtype\":\"f32v1\"}\n",
+                         label, this_call, t.ne[0], t.ne[1]);
+            std::fclose(meta);
+        }
+    };
+
     // 1. Projection -> scratch.projected [16384, T]
     ops::linear(input, weights.query_key_value_z, scratch.projected, linear_policy, workspace,
                 stream);
+    pf_report("projected", scratch.projected);
     stage_ledger_record(stream, FlashNextStageId::GDN_QkvzProjection);
 
     // 2. Causal conv on rows [0, 10240)
     ops::extract_bf16_columns(scratch.projected, 0, scratch.conv_in, stream);
     Tensor conv_state_in  = convolution_states.slice(2, source_slot, 1).view({geometry::kConcat, 3});
     Tensor conv_state_out = convolution_states.slice(2, destination_slot, 1).view({geometry::kConcat, 3});
+    pf_report("conv_in", scratch.conv_in);
+    pf_report("conv_state_in", conv_state_in);
+    pf_report("convolution_w", weights.convolution);
     ops::causal_conv1d_silu(scratch.conv_in, weights.convolution, conv_state_in, conv_state_out,
                             scratch.conv_output, stream);
+    pf_report("conv_output", scratch.conv_output);
 
-    // Extract q, k, v from conv_output
+    // Extract q, k, v from conv_output. The conv input is fused as q | k | v, each part as wide as
+    // its own head count implies -- conv_split_kernel writes exactly that layout (query over
+    // [0, kQkRows), key over [kQkRows, 2 * kQkRows), value after). The key offset here used to be
+    // geometry::kQsaQkv, which is the *QSA* query width: on Qwen4 that is 4'096, so key was read
+    // from the first half of value and the real key plane was never touched.
+    constexpr std::size_t kQkRows = static_cast<std::size_t>(geometry::kGdnKeyHeads) *
+                                    static_cast<std::size_t>(geometry::kGdnKeyDim);
     ops::extract_bf16_columns(scratch.conv_output, 0, scratch.query, stream);
-    ops::extract_bf16_columns(scratch.conv_output, geometry::kQsaQkv, scratch.key, stream);
-    ops::extract_bf16_columns(scratch.conv_output, 4'096, scratch.value, stream);
+    ops::extract_bf16_columns(scratch.conv_output, kQkRows, scratch.key, stream);
+    ops::extract_bf16_columns(scratch.conv_output, 2 * kQkRows, scratch.value, stream);
+    pf_report("query", scratch.query);
+    pf_report("key", scratch.key);
+    pf_report("value", scratch.value);
 
     // Extract z from rows [10240, 16384) of scratch.projected
     ops::extract_bf16_columns(scratch.projected, static_cast<std::size_t>(geometry::kConcat), scratch.z, stream);
@@ -305,6 +367,8 @@ void flash_next_gdn_prefill_chunk(const Tensor& input, const GdnWeights& weights
 
     // 3. Controls -> g [48, T], beta [48, T]
     flash_next_gdn_controls_launch(input, weights, scratch, stream);
+    pf_report("g", scratch.g);
+    pf_report("beta", scratch.beta);
     stage_ledger_record(stream, FlashNextStageId::GDN_Controls);
 
     // 4. Gated DeltaNet distinct-state recurrence
@@ -332,11 +396,14 @@ void flash_next_gdn_prefill_chunk(const Tensor& input, const GdnWeights& weights
     ops::gated_delta_net(query, key, value, g, beta, 1.0F / std::sqrt(128.0F), true, workspace,
                          ssm_in, ssm_out, recurrent_output, stream,
                          FlashNextStageLedger::is_enabled() ? &gdn_hook : nullptr);
+    pf_report("recurrent_output", scratch.recurrent_output);
 
     // 5. Output gate & projection
     flash_next_gdn_output_gate_launch(scratch, weights.norm, stream);
+    pf_report("gated_output", scratch.gated_output);
     stage_ledger_record(stream, FlashNextStageId::GDN_OutputGate);
     ops::linear(scratch.gated_output, weights.output, output, linear_policy, workspace, stream);
+    pf_report("output", output);
     stage_ledger_record(stream, FlashNextStageId::GDN_OutputProjection);
 }
 

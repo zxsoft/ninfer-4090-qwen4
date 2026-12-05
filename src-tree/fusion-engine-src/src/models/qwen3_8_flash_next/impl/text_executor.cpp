@@ -415,6 +415,13 @@ void FlashNextTextExecutor::execute_round_body(std::uint32_t batch_size,
     const auto max_blocks = static_cast<std::int32_t>(alloc_.plan().maximum_blocks);
     const bool has_visual = std::any_of(pending_custom_embeddings_.begin(),
         pending_custom_embeddings_.end(), [](const Tensor* tensor) { return tensor != nullptr; });
+    if (std::getenv("NINFER_DEBUG_SAMPLE") != nullptr) {
+        std::int32_t pos0 = -1;
+        cudaMemcpy(&pos0, mrope_positions.data, sizeof(pos0), cudaMemcpyDeviceToHost);
+        std::fprintf(stderr, "[round] active_blocks=%d batch=%u pos0=%d\n", active_blocks,
+                     batch_size, pos0);
+        std::fflush(stderr);
+    }
     flash_next_text_decode_core(model_, embedding, token_indices, mrope_positions, table_rows,
                                 source_slots, destination_slots, gathered_ple, max_blocks,
                                 active_blocks, alloc_.state_view(), alloc_.workspace(),

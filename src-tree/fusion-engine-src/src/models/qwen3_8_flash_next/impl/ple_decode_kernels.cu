@@ -1,4 +1,4 @@
-﻿#include "models/qwen3_8_flash_next/impl/ple_decode_kernels.h"
+#include "models/qwen3_8_flash_next/impl/ple_decode_kernels.h"
 
 #include "core/device.h"
 #include "models/qwen3_8_flash_next/impl/geometry.h"
@@ -13,14 +13,26 @@ namespace ninfer::models::qwen3_8_flash_next::detail {
 
 namespace {
 
-constexpr int kStreamDims    = 2'560;
+// Width of ONE hyper-connection stream. This was pinned to Flash-Next's 2'560 while kTotalDims
+// below is the four-stream row (kConcat = 4 * kHidden): on Qwen4 (kHidden = 2'048, kConcat =
+// 8'192) stream 3 started at 3 * 2'560 = 7'680 and swept 2'560 columns, so ple_gate_norm_kernel
+// read and wrote 2'048 columns past every stream row -- into the next token, and past the buffer
+// entirely for the last one. It also used 2'560 as the row stride of the per-stream value tensor.
+constexpr int kStreamDims    = geometry::kHidden;
 // The PLE convolve/inject grid covers the whole four-stream hidden width. This was pinned to
 // Flash-Next's 10'240, so on Qwen4 (8'192) every launch wrote 2'048 elements past `output` and
 // `convolution_states` -- an out-of-bounds write inside the layer-1 PLE block that corrupted
 // whatever followed it in the arena (observed as garbage slot values in device_ingress_).
 constexpr int kTotalDims = geometry::kConcat;
 constexpr int kStreams       = 4;
-constexpr float kInvSqrt2560 = 0.01976423537605237F; // 1.0f / sqrtf(2560.0f)
+// 1 / sqrt(kStreamDims), evaluated at compile time: the gate is a cosine-like dot over the
+// stream width, so it must be scaled by the width the sum actually ran over.
+constexpr float constexpr_sqrt(float x) {
+    float r = (x > 1.0F) ? x : 1.0F;
+    for (int i = 0; i < 24; ++i) { r = 0.5F * (r + x / r); }
+    return r;
+}
+constexpr float kInvSqrtStream = 1.0F / constexpr_sqrt(static_cast<float>(kStreamDims));
 
 __device__ __forceinline__ float warp_reduce_sum(float val) {
 #pragma unroll
@@ -79,8 +91,8 @@ __global__ void ple_gate_norm_kernel(
     }
     const float total_sq_q = block_reduce_sum_broadcast(sq_q, s_reduce);
     const float total_sq_k = block_reduce_sum_broadcast(sq_k, s_reduce);
-    const float r_rms_q    = rsqrtf(total_sq_q / 2560.0F + 1.0e-6F);
-    const float r_rms_k    = rsqrtf(total_sq_k / 2560.0F + 1.0e-6F);
+    const float r_rms_q    = rsqrtf(total_sq_q / static_cast<float>(kStreamDims) + 1.0e-6F);
+    const float r_rms_k    = rsqrtf(total_sq_k / static_cast<float>(kStreamDims) + 1.0e-6F);
 
     // 2. Compute normalized query and key dot product with explicit BF16 representation boundary
     float dot = 0.0F;
@@ -96,7 +108,7 @@ __global__ void ple_gate_norm_kernel(
         dot += nq * nk;
     }
     const float total_dot    = block_reduce_sum_broadcast(dot, s_reduce);
-    const float raw_gate     = total_dot * kInvSqrt2560;
+    const float raw_gate     = total_dot * kInvSqrtStream;
     const float sign         = (raw_gate > 0.0F) ? 1.0F : ((raw_gate < 0.0F) ? -1.0F : 0.0F);
     const float gate         = sign * sqrtf(fmaxf(fabsf(raw_gate), 1.0e-6F));
     const float sigmoid_gate = 1.0F / (1.0F + expf(-gate));
@@ -112,7 +124,7 @@ __global__ void ple_gate_norm_kernel(
         sq_g += g_rep * g_rep;
     }
     const float total_sq_g = block_reduce_sum_broadcast(sq_g, s_reduce);
-    const float r_rms_g    = rsqrtf(total_sq_g / 2560.0F + 1.0e-6F);
+    const float r_rms_g    = rsqrtf(total_sq_g / static_cast<float>(kStreamDims) + 1.0e-6F);
 
     // 4. Compute normalized gated value
     for (int d = tid; d < kStreamDims; d += blockDim.x) {
